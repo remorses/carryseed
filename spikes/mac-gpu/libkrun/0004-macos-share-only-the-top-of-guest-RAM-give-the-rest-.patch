@@ -1,0 +1,116 @@
+From 7d4657150927e00a1b3eb1ce884128ee82c28a66 Mon Sep 17 00:00:00 2001
+From: Tommaso De Rossi <beats.by.morse@gmail.com>
+Date: Sat, 19 Dec 2026 17:46:16 +0100
+Subject: [PATCH] macos: share only the top of guest RAM, give the rest back on
+ free page reports
+
+krun_set_ram_fd backs the last N bytes of RAM (N the object size) with the
+caller object; the rest is private VMM memory. Blocks of the shared object
+are never mapped in blocks or replaced by free page reclaim.
+---
+ include/libkrun.h           | 10 ++++++----
+ src/vmm/src/builder.rs      | 35 +++++++++++++++++++++++++++++------
+ src/vmm/src/macos/vstate.rs | 11 +++++++++++
+ 3 files changed, 46 insertions(+), 10 deletions(-)
+
+diff --git a/include/libkrun.h b/include/libkrun.h
+index e5e8865e..1205c33d 100644
+--- a/include/libkrun.h
++++ b/include/libkrun.h
+@@ -1059,10 +1059,12 @@ int32_t krun_set_nested_virt(uint32_t ctx_id, bool enabled);
+ int32_t krun_set_reset_exit_code(uint32_t ctx_id, uint8_t code);
+ 
+ /**
+- * Backs the guest's RAM with a shared memory object of the caller's (from shm_open(), or a
+- * file), mapped shared from offset 0 at the RAM's first guest-physical address (0x80000000 on
+- * aarch64 without firmware), so that another process can map the guest's memory too. The object
+- * must be at least as large as the RAM, and stay open until the VM starts.
++ * Backs the top of the guest's RAM with a shared memory object of the caller's (from shm_open(),
++ * or a file), so that another process can map that memory too: the last N bytes of RAM, N the
++ * object's size, mapped shared from offset 0. N must be a multiple of 2 MiB; an object as large
++ * as the RAM or larger backs all of it (from 0x80000000 on aarch64 without firmware). The rest
++ * of RAM is the VMM's own, which free page reporting can give back to the host. The object must
++ * stay open until the VM starts.
+  *
+  * Arguments:
+  *  "ctx_id" - the configuration context ID.
+diff --git a/src/vmm/src/builder.rs b/src/vmm/src/builder.rs
+index c3894994..48e1b33d 100644
+--- a/src/vmm/src/builder.rs
++++ b/src/vmm/src/builder.rs
+@@ -1591,14 +1591,37 @@ pub fn create_guest_memory(
+         }
+         None => None,
+     };
+-    let guest_mem = GuestMemoryMmap::from_ranges_with_files(arch_mem_regions.iter().map(|&(addr, len)| {
++    // The object backs only the top of RAM, as much as its size: the rest of RAM is private
++    // memory of the VMM, which free page reporting can give back to the host (a page of a shared
++    // object stays with the object).
++    let shared_len = match &ram_file {
++        Some(file) => file
++            .metadata()
++            .map_err(|e| StartMicrovmError::GuestMemoryMmap(format!("ram fd: {e}")))?
++            .len() as usize,
++        None => 0,
++    };
++    let mut ranges = Vec::new();
++    for &(addr, len) in arch_mem_regions.iter() {
+         let file = ram_file
+             .as_ref()
+-            .filter(|_| addr.raw_value() == arch_mem_info.ram_start_addr)
+-            .map(|f| vm_memory::FileOffset::from_arc(f.clone(), 0));
+-        (addr, len, file)
+-    }))
+-    .map_err(|e| StartMicrovmError::GuestMemoryMmap(format!("{e:?}")))?;
++            .filter(|_| addr.raw_value() == arch_mem_info.ram_start_addr);
++        match file {
++            Some(file) if shared_len < len => {
++                let private_len = len - shared_len;
++                ranges.push((addr, private_len, None));
++                ranges.push((
++                    addr.unchecked_add(private_len as u64),
++                    shared_len,
++                    Some(vm_memory::FileOffset::from_arc(file.clone(), 0)),
++                ));
++            }
++            Some(file) => ranges.push((addr, len, Some(vm_memory::FileOffset::from_arc(file.clone(), 0)))),
++            None => ranges.push((addr, len, None)),
++        }
++    }
++    let guest_mem = GuestMemoryMmap::from_ranges_with_files(ranges)
++        .map_err(|e| StartMicrovmError::GuestMemoryMmap(format!("{e:?}")))?;
+ 
+     // Before anything is written to RAM, which this throws away.
+     #[cfg(target_os = "macos")]
+diff --git a/src/vmm/src/macos/vstate.rs b/src/vmm/src/macos/vstate.rs
+index f32080b1..bcac7ae3 100644
+--- a/src/vmm/src/macos/vstate.rs
++++ b/src/vmm/src/macos/vstate.rs
+@@ -137,6 +137,10 @@ unsafe fn map_fresh_blocks(host_addr: *mut u8, guest_addr: u64, len: u64) -> io:
+ /// the hypervisor maps it.
+ pub fn map_guest_ram_in_blocks(guest_mem: &GuestMemoryMmap, ram: Range<u64>) -> io::Result<()> {
+     for region in guest_mem.iter() {
++        // A caller's shared object (krun_set_ram_fd) must stay mapped: others map it too.
++        if region.file_offset().is_some() {
++            continue;
++        }
+         let start = region.start_addr().raw_value().max(ram.start);
+         let end = (region.start_addr().raw_value() + region.len()).min(ram.end);
+         if start >= end {
+@@ -254,6 +258,13 @@ impl Vm {
+             );
+             return Ok(false);
+         };
++        // Replacing a shared object's pages would cut the guest off from the object.
++        if guest_mem
++            .find_region(GuestAddress(guest_addr))
++            .is_some_and(|region| region.file_offset().is_some())
++        {
++            return Ok(false);
++        }
+         let host_addr = slice.ptr_guard_mut().as_ptr();
+         if let Err(e) = self.hvf_vm.unmap_memory(guest_addr, len) {
+             error!("Error removing memory map: {e:?}");
+-- 
+2.49.0
+

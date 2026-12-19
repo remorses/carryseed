@@ -3,10 +3,10 @@
 //
 //   krun-vm KRUN.dylib GPU-HOST IMAGE ROOTFS DATA SOCKETS-DIR CPUS RAM-MIB [CONSOLE]
 //
-// The guest's RAM is one anonymous shared memory object (shm_open, never on disk), which
-// libkrun maps as the RAM (krun_set_ram_fd, a patch of ours) and gpu-host maps too
+// The top SHARED_MIB of the guest's RAM is one anonymous shared memory object (shm_open, never
+// on disk), which libkrun maps there (krun_set_ram_fd, a patch of ours) and gpu-host maps too
 // (--guest-ram /dev/fd/N): the guest's 1 GiB huge pages, the GPU region and the surface RAM, lie
-// in it wherever the guest's kernel puts them. ikernel reaches gpu-host through vsock port 5555,
+// in it. The rest of RAM is libkrun's own, and free page reporting gives it back to the Mac. ikernel reaches gpu-host through vsock port 5555,
 // which libkrun joins to SOCKETS-DIR/gpu.sock; the service's ports (27042 panel ... 27046 camera)
 // and 27044 (shutdown) are SOCKETS-DIR/PORT.sock, which the Mac side connects to, as to the
 // Virtualization.framework VM's vsock. With CARRYSEED_GVPROXY=PATH, gvproxy (gvisor-tap-vsock,
@@ -33,7 +33,12 @@
 
 extern char** environ;
 
-#define RAM_BASE "0x80000000"  // libkrun's aarch64 RAM, without firmware
+#define RAM_BASE 0x80000000ull  // libkrun's aarch64 RAM, without firmware
+// The guest's kernel takes its two 1 GiB huge pages from the top of RAM (memblock allocates top
+// down), below the GiB that holds its own early allocations: 0x240000000 and 0x280000000 with
+// 10 GiB. gpu-host refuses a page outside the object, so a kernel that put them lower would boot
+// without a GPU and stop (docker/entrypoint.sh).
+#define SHARED_MIB 3072ull
 // 27048: the port for forwards (vm/vsock-relay's any:27048; the app's `forward`).
 static const uint32_t ports[] = {27042, 27043, 27044, 27045, 27046, 8080, 27048};
 // CARRYSEED_DEBUG_SHELL=1 (development): a root shell in the VM's Linux on SOCKETS-DIR/27047.sock.
@@ -136,14 +141,15 @@ int main(int argc, char** argv) {
     return 1;
   }
   shm_unlink(name);
-  if (ftruncate(ram, (off_t)(ram_mib << 20)) != 0) {
+  if (ftruncate(ram, (off_t)(SHARED_MIB << 20)) != 0) {
     perror("krun-vm: ftruncate");
     return 1;
   }
 
   // gpu-host, over the same memory, before the guest can ask for it: it inherits the object.
   fcntl(ram, F_SETFD, 0);
-  char sock[1024], ram_path[32];
+  char sock[1024], ram_path[32], ram_base[32];
+  snprintf(ram_base, sizeof ram_base, "0x%llx", RAM_BASE + ((ram_mib - SHARED_MIB) << 20));
   snprintf(sock, sizeof sock, "%s/gpu.sock", dir);
   snprintf(ram_path, sizeof ram_path, "/dev/fd/%d", ram);
   unlink(sock);
@@ -152,7 +158,7 @@ int main(int argc, char** argv) {
   const char* display = getenv("CARRYSEED_DISPLAY");
   const char* mode = getenv("CARRYSEED_MODE");
   char* host_argv[] = {(char*)gpu_host, "--unix", sock, "--guest-ram", ram_path,
-                       "--guest-ram-base", RAM_BASE, NULL, NULL, NULL, NULL, NULL};
+                       "--guest-ram-base", ram_base, NULL, NULL, NULL, NULL, NULL};
   if (display && *display) {
     host_argv[7] = "--display";
     host_argv[8] = (char*)display;
@@ -236,6 +242,8 @@ int main(int argc, char** argv) {
   if (ctx < 0) return 1;
   CALL(krun_set_vm_config, ctx, (uint8_t)cpus, (uint32_t)ram_mib);
   CALL(krun_set_ram_fd, ctx, ram);
+  // Pages the guest frees are replaced with fresh memory, so the Mac gets them back.
+  CALL(krun_set_balloon_free_page_reporting_mode, ctx, 1u /* KRUN_FREE_PAGE_REPORTING_MODE_REPLACE */);
   // Two 1 GiB huge pages: the GPU region and the surface RAM. The RAM is fresh from shm_open, all
   // zero: hugetlb_boot_zeroed (vm/patches) has the guest's kernel not clear them, which took some
   // 80 ms a page at every boot and had the Mac back all 2 GiB, used or not.
