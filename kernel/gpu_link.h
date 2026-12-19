@@ -129,10 +129,6 @@ enum Op : uint32_t {
   // ring) as a VtHostMessage and its bytes, to every listener alike: the listener routes them.
   // out[0] is the serial of the last one sent before it: the first it gets is the next.
   kVtListen = 17,
-  // in[0] bytes from in[1] of the surface RAM, whole 16 KiB pages, are zero and no surface's:
-  // the host may give their memory back to its system (a page given back reads as zero). Of no
-  // client; kIOReturnUnsupported where the host cannot.
-  kSurfaceRamFree = 18,
 };
 
 // A surface a VtSend lends: in place in the surface RAM, `length` bytes from `at`.

@@ -358,15 +358,6 @@ void detach(uint32_t id) {
   }
 }
 
-// A huge page has no holes, but the host's memory behind it can: the part's whole 16 KiB pages
-// back to the Mac (a page given back reads as zero, as the part now does). Large parts only,
-// each is a call to the host.
-void gpu_ram_free(uint64_t at, uint64_t len) {
-  constexpr uint64_t kPage16K = 16384, kWorthIt = 256 * 1024;
-  const uint64_t lo = align(at, kPage16K), hi = (at + len) / kPage16K * kPage16K;
-  if (hi > lo && hi - lo >= kWorthIt) gpu::surface_ram_free(lo, hi - lo);
-}
-
 void drop_global(uint32_t id) {
   bool gone = false, in_ram = false, on_gpu = false, shared_texture = false;
   uint64_t ram_at = 0, ram_len = 0;
@@ -402,7 +393,6 @@ void drop_global(uint32_t id) {
   uint64_t ram_size = 0;
   if (const uint64_t window = gpu::surface_window()) {
     memset(reinterpret_cast<void*>(window + ram_at), 0, ram_len);  // a huge page has no holes
-    gpu_ram_free(ram_at, ram_len);
   } else if (const uint64_t phys = gpu::surface_ram_offset()) {
     // /dev/mem's RAM has no holes either: zero it through a mapping of its own.
     if (gpu::surface_ram(&fd, &ram_size)) {
@@ -410,7 +400,6 @@ void drop_global(uint32_t id) {
       if (at != MAP_FAILED) {
         memset(at, 0, ram_len);
         munmap(at, ram_len);
-        gpu_ram_free(ram_at, ram_len);
       }
     }
   } else if (gpu::surface_ram(&fd, &ram_size))
