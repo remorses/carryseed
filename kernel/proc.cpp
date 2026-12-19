@@ -893,15 +893,23 @@ void shed_under_pressure() {
   if (now - last < 1000000000LL) return;
   if (!last_ns.compare_exchange_strong(last, now)) return;
 
-  long total_kb = 0, avail_kb = 0;
+  // The GPU's huge pages (Hugetlb) are in MemTotal but never available to iOS. With swap
+  // (vm/init's zram), memory still in RAM can be compressed: half of it counts as available,
+  // as far as the swap has room (zram stores a page in about a third of one).
+  long total_kb = 0, avail_kb = 0, hugetlb_kb = 0, swap_free_kb = 0, anon_kb = 0;
   if (FILE* f = fopen("/proc/meminfo", "r")) {
     char line[128];
     while (fgets(line, sizeof line, f)) {
-      if (sscanf(line, "MemTotal: %ld", &total_kb) == 1) continue;
-      if (sscanf(line, "MemAvailable: %ld", &avail_kb) == 1) break;
+      sscanf(line, "MemTotal: %ld", &total_kb);
+      sscanf(line, "MemAvailable: %ld", &avail_kb);
+      sscanf(line, "SwapFree: %ld", &swap_free_kb);
+      sscanf(line, "Hugetlb: %ld", &hugetlb_kb);
+      sscanf(line, "AnonPages: %ld", &anon_kb);
     }
     fclose(f);
   }
+  total_kb -= hugetlb_kb;
+  avail_kb += std::min(swap_free_kb, anon_kb) / 2;
   if (total_kb <= 0) return;
   long pct = avail_kb * 100 / total_kb;
   if (pct < 0) pct = 0;
