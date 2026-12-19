@@ -1950,6 +1950,31 @@ int registered_set(int t, int which, uint32_t name) {
   return 0;
 }
 
+uint32_t right_keep(uint32_t name, int* kr) {
+  IpcHold h;
+  *kr = 0;
+  if (!name || name == kDead) return 0;
+  Entry* e = entry(name);
+  if (!e || (!e->send_urefs && !e->recv)) {
+    *kr = 17;  // KERN_INVALID_RIGHT
+    return 0;
+  }
+  g->ports[e->port].srights++;
+  return e->port;
+}
+
+uint32_t right_name(uint32_t id) {
+  IpcHold h;
+  if (!id || id == kDead || !g->ports[id].alive) return 0;
+  g->ports[id].srights++;
+  return insert(id, R_SEND);
+}
+
+void right_drop(uint32_t id) {
+  IpcHold h;
+  drop_send(id);
+}
+
 int exception_set(int t, uint32_t mask, uint32_t name, uint32_t behavior, uint32_t flavor) {
   IpcHold h;
   if (t < 0 || t >= kMaxTasks) return 4;

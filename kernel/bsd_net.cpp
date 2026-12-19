@@ -1968,6 +1968,129 @@ size_t dns_forward(const uint8_t* query, size_t qlen, uint8_t* reply, size_t cap
 }
 }  // namespace
 
+// proc_pidfdinfo's PROC_PIDFDSOCKETINFO: the socket_info (768 bytes) of descriptor `fd` of the
+// process whose /proc entry is `dir`, from what the host's /proc tells of it, which is the same
+// for any process: the tables of net/ by the socket's inode give its family, type and protocol,
+// its addresses and a TCP socket's state. A socket that none lists (netlink, for one) is
+// generic. Its addresses are the guest's: a private loopback port's local socket is UDP at
+// 127.0.0.1, a Unix socket's path is under the guest's root. 0, or ENOTSOCK / EBADF.
+int socket_fd_info(const char* dir, int fd, uint8_t* soi) {
+  char link[96], target[128];
+  snprintf(link, sizeof link, "%s/fd/%d", dir, fd);
+  ssize_t l = readlink(link, target, sizeof target - 1);
+  if (l <= 0) return d::EBADF_;
+  target[l] = 0;
+  unsigned long ino = 0;
+  if (sscanf(target, "socket:[%lu]", &ino) != 1) return d::ENOTSOCK_;
+  memset(soi, 0, 768);
+  auto put32 = [&](int off, int32_t v) { memcpy(soi + off, &v, 4); };
+  enum { kType = 152, kProtocol = 156, kFamily = 160, kKind = 232, kProto = 240 };
+  // in_sockinfo: foreign and local port (network order), vflag (INI_IPV4 1, INI_IPV6 2), the
+  // foreign and local address (an IPv4 one in the last 4 of the 16 bytes); a TCP socket's
+  // tcp_sockinfo goes on with the state at 80.
+  auto inet = [&](bool v6, const uint32_t* local, int lport, const uint32_t* foreign, int fport) {
+    put32(kProto + 0, htons(static_cast<uint16_t>(fport)));
+    put32(kProto + 4, htons(static_cast<uint16_t>(lport)));
+    soi[kProto + 24] = v6 ? 2 : 1;
+    memcpy(soi + kProto + 32 + (v6 ? 0 : 12), foreign, v6 ? 16 : 4);
+    memcpy(soi + kProto + 48 + (v6 ? 0 : 12), local, v6 ? 16 : 4);
+  };
+  struct Table { const char* name; int family, type, protocol, kind; };
+  static const Table kTables[] = {{"tcp", 2, 1, 6, 2},  {"tcp6", 30, 1, 6, 2}, {"udp", 2, 2, 17, 1},
+                                  {"udp6", 30, 2, 17, 1}, {"raw", 2, 3, 0, 1},  {"raw6", 30, 3, 0, 1}};
+  // Linux's TCP states (1 ESTABLISHED .. 11 CLOSING) as XNU's (0 CLOSED .. 10 TIME_WAIT).
+  static const int kTcpState[12] = {0, 4, 2, 3, 6, 9, 10, 0, 5, 8, 1, 7};
+  char path[96], line[512];
+  for (const Table& t : kTables) {
+    snprintf(path, sizeof path, "%s/net/%s", dir, t.name);
+    FILE* f = fopen(path, "re");
+    if (!f) continue;
+    bool found = false;
+    while (!found && fgets(line, sizeof line, f)) {
+      char la[40], fa[40];
+      unsigned lport, fport, state;
+      unsigned long inode;
+      if (sscanf(line, " %*d: %39[0-9A-Fa-f]:%x %39[0-9A-Fa-f]:%x %x %*s %*s %*s %*d %*d %lu", la, &lport, fa,
+                 &fport, &state, &inode) != 6 || inode != ino)
+        continue;
+      found = true;
+      const bool v6 = t.family == 30;
+      // Each 32-bit word as the host printed it from memory: back in memory, network order.
+      uint32_t local[4] = {}, foreign[4] = {};
+      for (int w = 0; w < (v6 ? 4 : 1); ++w) {
+        char word[9] = {};
+        memcpy(word, la + 8 * w, 8);
+        local[w] = static_cast<uint32_t>(strtoul(word, nullptr, 16));
+        memcpy(word, fa + 8 * w, 8);
+        foreign[w] = static_cast<uint32_t>(strtoul(word, nullptr, 16));
+      }
+      put32(kFamily, t.family);
+      put32(kType, t.type);
+      put32(kProtocol, t.protocol);
+      put32(kKind, t.kind);
+      inet(v6, local, static_cast<int>(lport), foreign, static_cast<int>(fport));
+      if (t.kind == 2) put32(kProto + 80, state < 12 ? kTcpState[state] : 0);
+    }
+    fclose(f);
+    if (found) return 0;
+  }
+  snprintf(path, sizeof path, "%s/net/unix", dir);
+  if (FILE* f = fopen(path, "re")) {
+    bool found = false;
+    while (!found && fgets(line, sizeof line, f)) {
+      unsigned type;
+      unsigned long inode;
+      char name[256] = {};
+      if (sscanf(line, "%*s %*x %*x %*x %x %*x %lu %255s", &type, &inode, name) < 2 || inode != ino) continue;
+      found = true;
+      Address addr;
+      auto& un = reinterpret_cast<sockaddr_un&>(addr.storage);
+      un.sun_family = AF_UNIX;
+      addr.len = offsetof(sockaddr_un, sun_path);
+      if (name[0] == '/' && strlen(name) < sizeof un.sun_path) {
+        snprintf(un.sun_path, sizeof un.sun_path, "%s", name);
+        addr.len += static_cast<socklen_t>(strlen(name) + 1);
+      }
+      int port = name[0] == '/' ? lo_port(un.sun_path, strlen(un.sun_path) + 1) : -1;
+      if (port >= 0) {  // a private loopback port's: UDP at 127.0.0.1
+        const uint32_t lo = htonl(kLoopback), none = 0;
+        put32(kFamily, 2);
+        put32(kType, 2);
+        put32(kProtocol, 17);
+        put32(kKind, 1);
+        inet(false, &lo, port, &none, 0);
+        continue;
+      }
+      put32(kFamily, 1);
+      put32(kType, static_cast<int32_t>(type));  // SOCK_STREAM 1, SOCK_DGRAM 2, SOCK_SEQPACKET 5
+      put32(kKind, 3);
+      // un_sockinfo: the socket's own address at 16 (255 bytes), its peer's at 271.
+      uint32_t room = 255;
+      if (addr.len > offsetof(sockaddr_un, sun_path)) addr.write_local(soi + kProto + 16, &room);
+      else soi[kProto + 16] = 2, soi[kProto + 17] = 1;
+    }
+    fclose(f);
+    if (found) return 0;
+  }
+  // None of the tables' (one not yet bound, a netlink socket): this process's own can say what
+  // it is; another's is generic.
+  int family = 0, type = 0, protocol = 0;
+  socklen_t len = sizeof family;
+  if (strcmp(dir, "/proc/self") || getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &family, &len) != 0) return 0;
+  len = sizeof type;
+  getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len);
+  len = sizeof protocol;
+  getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &protocol, &len);
+  const bool in = family == AF_INET || family == AF_INET6;
+  if (!in && family != AF_UNIX) return 0;
+  put32(kFamily, family == AF_INET6 ? 30 : family);
+  put32(kType, type);
+  put32(kProtocol, protocol);
+  put32(kKind, family == AF_UNIX ? 3 : protocol == IPPROTO_TCP ? 2 : 1);
+  if (in) soi[kProto + 24] = family == AF_INET6 ? 2 : 1;
+  return 0;
+}
+
 // net.idroid.dnsquery: the new value is a DNS query packet, the old one its reply from the
 // host's DNS servers (dns_forward). The guest's resolver (guest/dns/idroid-dns.c) passes on
 // what the IPv4 path does not answer: SRV, TXT, MX and the like. ETIMEDOUT where no server
@@ -2041,6 +2164,8 @@ bool net_dgram_write(int fd, const iovec* iov, int count, long* r) {
   msg.msg_iov = const_cast<iovec*>(iov);
   msg.msg_iovlen = static_cast<size_t>(count);
   *r = sendmsg(fd, &msg, MSG_DONTWAIT);
+  // A connected private loopback socket whose server restarted is connected again (as send's).
+  if (*r < 0 && net_lo_reconnect(fd)) *r = sendmsg(fd, &msg, MSG_DONTWAIT);
   if (*r < 0 && errno == EAGAIN) errno = ENOBUFS;
   return true;
 }

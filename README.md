@@ -72,6 +72,13 @@ app's window.
   [mtweak](https://mtweak.dev/docs/agent/) skill, a coding agent does most of the work: open
   an app's page and say what should change
   ([video](https://youtu.be/OD_8J5LhfQ4): a tweak for an iPhone Duo, made this way).
+- Developer tools on the device (0.10): the open-source IDE
+  [Apelin](https://github.com/owngoal-dev/Apelin) builds a tweak inside iOS, and a terminal
+  (iGhostVT), a process viewer (Inspector) and a file manager (Fila) install from Irisin and
+  work ([how to install and use them](docs/device-tools.md)). `carryseed forward` joins a port of the Mac to a
+  port in the device, so `ssh`, `scp` and `sftp` reach the OpenSSH package's server on port 22.
+- Crash reports (0.9.11): when a process of iOS dies, `carryseed crash list` and
+  `carryseed crash show` say why, with the crashed thread's frames.
 
 Graphics go through the Mac's own Metal, and video playback and recording through the Mac's
 media engines. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for what does not work yet.
@@ -141,8 +148,8 @@ it helps others find the project.
 | 0.6.x | 0.6.2 a sign-off check for pull requests; 0.6.3 several iPhones side by side; 0.6.4 an Apple Watch beside them; 0.6.6 the iPhone Duo, folded (0.8.5: it unfolds onto its inner screen; 0.8.7: its hinge holds anywhere between, and the window folds with it); 0.6.7 an iPad, a faster boot and 120 Hz; 0.6.8 a home window that lists your devices; 0.6.9 fixes from upstream iDroid (non-English keyboards, deleted system apps that came back, Books, more IPAs install); 0.6.10 a model list (iPhone 14 Plus, iPhone 18 Pro and Pro Max added), each offered where your Mac can run it; 0.6.11 an iPad Air (0.8.8: the iPads have a camera); 0.8.9: Macs with an M1 no longer show a black window |
 | 0.7 | An AI that works your iPhone for you, part one: a local MCP server (off until you turn it on) lets an agent such as Claude Code see a device's screen, read its text, and tap, swipe, type and open apps ([docs/agents.md](docs/agents.md)). 0.7.1: `carryseed skill install` gives your agent the [skill](skills/carryseed/SKILL.md), and the command also starts and stops devices and installs apps |
 | 0.8 | Part two, visible and safe: the device's window shows what the AI does and has a Stop button; Carryseed asks you before the AI pays, sends or deletes; you can keep apps from it; it types in any language |
-| **0.9** | **A place to develop tweaks** (current), on an iPhone Duo first: build one on the Mac, `carryseed tweak install` puts it into a device and says whether SpringBoard loaded it, a tweak that crashes SpringBoard is taken out again, and `carryseed log` reads what SpringBoard and apps print ([docs/tweak-development.md](docs/tweak-development.md)). Next: crashes with symbols, tools to read the system's code, a debugger |
-| 0.10 | Developer tools on the device itself: the open-source package manager, on-device IDE, terminal, process and file viewers that tweak developers use, checked in Carryseed and what they need of the kernel filled in; a way from the Mac to a port in the device. 0.10.0: Irisin is the package manager for new setups; packages' daemons load at start, their launchctl is real, and their apps run in place |
+| 0.9 | A place to develop tweaks, on an iPhone Duo first: build one on the Mac, `carryseed tweak install` puts it into a device and says whether SpringBoard loaded it, a tweak that crashes SpringBoard is taken out again, and `carryseed log` reads what SpringBoard and apps print ([docs/tweak-development.md](docs/tweak-development.md)). 0.9.11: crash reports (`carryseed crash`). 0.9.12: a device comes back when iOS restarts itself |
+| **0.10** | **Developer tools on the device itself** (current): Irisin is the package manager for new setups (0.10.0); the on-device IDE Apelin builds a tweak (0.10.1); `carryseed forward` joins a port of the Mac to one in the device (0.10.2); the terminal iGhostVT, the process viewer Inspector and the file manager Fila work (0.10.3, 0.10.4), their extensions too (0.10.5); terminals have their names (0.10.6); a program's own Mach exception handlers are asked when it faults (0.10.7, 0.10.9); and the OpenSSH package's server answers on port 22 (0.10.10) |
 | 0.11 | Talk to it (the Mac's own speech recognition), and a built-in assistant with your own API key |
 | 1.0 | Stable: updates itself, snapshots of the iOS data you can go back to, and the known issues that can be fixed, fixed |
 
@@ -187,6 +194,7 @@ built from these files.
 | [docs/user-guide.md](docs/user-guide.md) | Setting up and using Carryseed |
 | [docs/packages.md](docs/packages.md) | Packages and tweaks: Irisin (Sileo before 0.10), Procursus and ElleKit (0.4) |
 | [docs/tweak-development.md](docs/tweak-development.md) | Developing tweaks on a device: install, logs, examples (0.9) |
+| [docs/device-tools.md](docs/device-tools.md) | Tools on the device: Irisin, Apelin, iGhostVT, Inspector, Fila, Xrash, OpenSSH (0.10) |
 | [docs/how-it-works.md](docs/how-it-works.md) | How Carryseed runs iOS, in ideas |
 | [docs/mac-architecture.md](docs/mac-architecture.md) | The pieces on the Mac and in the VM, and how they connect |
 | [docs/vm.md](docs/vm.md) | Building Carryseed.app yourself |

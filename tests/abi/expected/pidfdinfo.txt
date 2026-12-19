@@ -1,0 +1,19 @@
+file: r=1200 errno=0
+file fileinfo: openflags 0xb, offset 4, type 1
+file path: the file's
+file, read only, close on exec: r=1200 openflags 0x1, status 0x2
+file, as a socket: r=0 errno=38
+unix socket: r=792 errno=0
+unix socket info: family 1 type 1 protocol 0 kind un, address its path
+unix socket, as a file: r=0 errno=9
+socket pair: r=792 family 1 type 2 kind un
+tcp: r=792 family 2 type 1 protocol 6 kind tcp
+tcp addresses: local port its port, foreign port 0, vflag 1, local address the loopback, state 1
+tcp, connected: r=792 foreign port the server's, state 4
+udp: r=792 family 2 type 2 protocol 17 kind in
+closed: r=0 errno=9
+flavor 99: r=0 errno=22
+a byte short: r=0 errno=12
+child's file: r=1200 path the file's
+child's tcp: r=792 kind tcp, local port its port
+end: reached

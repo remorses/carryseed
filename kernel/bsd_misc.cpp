@@ -642,10 +642,13 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_setrlimit:
       *out = Sys::ok();
       return true;
-    case B_sigpending:
-      if (a[0]) memset(gp<uint8_t>(a[0]), 0, 4);
+    case B_sigpending: {
+      if (a[0] && !vm::range_in_guest(a[0], 4)) { *out = Sys::fail(d::EFAULT_); return true; }
+      uint32_t pend = idroid::guest_sigpending(c.th);
+      if (a[0]) memcpy(gp<uint8_t>(a[0]), &pend, 4);
       *out = Sys::ok();
       return true;
+    }
     case B_task_read_for_pid: {
       // sysmond needs task_info, not a task control port.
       auto fail = [&](int err) {

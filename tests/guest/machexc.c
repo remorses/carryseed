@@ -9,6 +9,8 @@
 //   - with EXCEPTION_DEFAULT the message carries the thread, whose state the handler reads and
 //     sets with thread_get_state and thread_set_state while it waits;
 //   - task_get_exception_ports tells what was set, types that share a handler as one entry;
+//   - a thread's own handler (thread_set_exception_ports) is asked before the task's, and the
+//     task's where the thread's refuses;
 //   - a child of fork has the handler too, and an exception the handler refuses is the
 //     signal it would have been (SIGSEGV ends the child).
 // Prints "done" when all hold. The same program passes on XNU (built for macOS).
@@ -27,7 +29,8 @@ static void check(int ok, const char* what) {
 }
 
 static mach_port_t port;
-static volatile int refuse, seen;
+static volatile int refuse, refuse_thread, seen;
+static volatile int ids[8], ids_seen;
 static volatile int last_exception, last_id;
 static volatile int64_t last_code[2];
 
@@ -53,6 +56,18 @@ typedef struct {
 } DefaultRequest;
 typedef struct {
   mach_msg_header_t head;
+  mach_msg_body_t body;
+  mach_msg_port_descriptor_t thread, task;
+  NDR_record_t ndr;
+  exception_type_t exception;
+  mach_msg_type_number_t ncode;
+  int64_t code[2];
+  int flavor;
+  mach_msg_type_number_t count;
+  natural_t state[614];
+} IdentityRequest;
+typedef struct {
+  mach_msg_header_t head;
   NDR_record_t ndr;
   kern_return_t ret;
   int flavor;
@@ -71,7 +86,7 @@ static void step(arm_thread_state64_t* ts) {
 static void* serve(void* arg) {
   (void)arg;
   for (;;) {
-    union { StateRequest state; DefaultRequest plain; char room[4096]; } in;
+    union { StateRequest state; DefaultRequest plain; IdentityRequest both; char room[4096]; } in;
     memset(&in, 0, sizeof in);
     if (mach_msg(&in.state.head, MACH_RCV_MSG, 0, sizeof in, port, 0, 0) != KERN_SUCCESS) continue;
     Reply out;
@@ -107,10 +122,24 @@ static void* serve(void* arg) {
       out.head.msgh_size = sizeof out.head + sizeof out.ndr + sizeof out.ret;
       mach_port_deallocate(mach_task_self(), in.plain.thread.name);
       mach_port_deallocate(mach_task_self(), in.plain.task.name);
+    } else if (in.state.head.msgh_id == 2407) {  // mach_exception_raise_state_identity
+      last_exception = in.both.exception;
+      last_code[0] = in.both.code[0];
+      last_code[1] = in.both.code[1];
+      out.ret = refuse_thread ? KERN_FAILURE : KERN_SUCCESS;
+      out.flavor = in.both.flavor;
+      out.count = in.both.count;
+      memcpy(out.state, in.both.state, 4 * in.both.count);
+      if (in.both.flavor == ARM_THREAD_STATE64 && in.both.count == ARM_THREAD_STATE64_COUNT)
+        step((arm_thread_state64_t*)out.state);
+      out.head.msgh_size = (mach_msg_size_t)(sizeof out - sizeof out.state + 4 * out.count);
+      mach_port_deallocate(mach_task_self(), in.both.thread.name);
+      mach_port_deallocate(mach_task_self(), in.both.task.name);
     } else {
       out.ret = KERN_FAILURE;
       out.head.msgh_size = sizeof out.head + sizeof out.ndr + sizeof out.ret;
     }
+    if (ids_seen < 8) ids[ids_seen++] = in.state.head.msgh_id;
     ++seen;
     mach_msg(&out.head, MACH_SEND_MSG, out.head.msgh_size, 0, MACH_PORT_NULL, 0, 0);
   }
@@ -172,6 +201,30 @@ int main(void) {
 
   check(task_set_exception_ports(self, mask, port, (exception_behavior_t)(EXCEPTION_STATE | MACH_EXCEPTION_CODES),
                                  ARM_THREAD_STATE64) == KERN_SUCCESS, "the state handler again");
+  // The thread's own handler is asked before the task's (told apart here by its behavior,
+  // EXCEPTION_STATE_IDENTITY, message 2407), and the task's is asked where it refuses.
+  mach_port_t me = mach_thread_self();
+  check(thread_set_exception_ports(me, mask, port, (exception_behavior_t)(EXCEPTION_STATE_IDENTITY | MACH_EXCEPTION_CODES),
+                                   ARM_THREAD_STATE64) == KERN_SUCCESS, "thread_set_exception_ports");
+  ids_seen = 0;
+  v = peek(0x40);
+  printf("thread handler: ids %d, x0 %#llx\n", ids[0], (unsigned long long)v);
+  check(ids_seen == 1 && ids[0] == 2407 && last_code[1] == 0x40 && v == 0x1234, "the thread's own handler takes it");
+  n = EXC_TYPES_COUNT;
+  check(thread_get_exception_ports(me, mask, masks, &n, ports, behaviors, flavors) == KERN_SUCCESS && n == 1 &&
+        masks[0] == mask && ports[0] == port &&
+        behaviors[0] == (exception_behavior_t)(EXCEPTION_STATE_IDENTITY | MACH_EXCEPTION_CODES), "thread_get_exception_ports");
+  refuse_thread = 1;
+  ids_seen = 0;
+  v = peek(0x50);
+  printf("thread handler refuses: ids %d %d, x0 %#llx\n", ids[0], ids[1], (unsigned long long)v);
+  check(ids_seen == 2 && ids[0] == 2407 && ids[1] == 2406 && v == 0x1234, "refused by the thread's, it goes to the task's");
+  check(thread_set_exception_ports(me, mask, MACH_PORT_NULL, EXCEPTION_DEFAULT, THREAD_STATE_NONE) == KERN_SUCCESS, "no thread handler");
+  ids_seen = 0;
+  v = peek(0x60);
+  check(ids_seen == 1 && ids[0] == 2406 && v == 0x1234, "and the task's alone again");
+  seen = 3;
+
   refuse = 1;
   fflush(stdout);
   pid_t child = fork();

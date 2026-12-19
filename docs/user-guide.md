@@ -281,6 +281,21 @@ crashes SpringBoard is taken out again. By hand, or with a coding agent doing th
 on **Develop on this device** in the device's **Settings > General** and see
 [Developing tweaks](tweak-development.md).
 
+## Reach the device from the Mac
+
+With the `carryseed` command (it comes with **Settings > Agents**, see [Agents](agents.md)):
+
+- `carryseed forward port=N` joins a port of this Mac to TCP port N of the device, until the
+  device stops. With the OpenSSH package installed, `carryseed forward port=22` and
+  `ssh -p 10022 mobile@127.0.0.1` log in with a key (since 0.10.10): see
+  [Packages](packages.md#reach-a-port-of-the-device-from-the-mac).
+- `carryseed crash list` and `carryseed crash show` read iOS's crash reports (since 0.9.11): why
+  a process ended and where, see [Developing tweaks](tweak-development.md#reading-a-crash-report).
+- `carryseed exec`, `push` and `pull` run a program in iOS and copy files in and out.
+
+The IDE, terminal, process viewer, file manager and SSH server that run inside a device, with
+their projects and how to install them, are in [Tools on the device](device-tools.md).
+
 ## Stop, restart, start over
 
 Quit Carryseed to shut down Linux. Open it again to resume using your iOS data.

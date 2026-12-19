@@ -33,6 +33,7 @@
 #include "vm.h"
 #include "proc.h"
 #include "shm.h"
+#include "signals.h"
 #include "gen/trap_names.inc"
 
 namespace idroid { extern char g_exe_path[1024]; }
@@ -1092,8 +1093,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_select: case B_select_nocancel: case B_pselect: case B_pselect_nocancel: {
-      // (nd, fd_set* in, ou, ex, timeout): timeval for select, timespec (and a signal
-      // mask, not applied) for pselect. The sets are bit arrays in both systems.
+      // (nd, fd_set* in, ou, ex, timeout): timeval for select, timespec and a signal mask
+      // (the thread's during the wait) for pselect. The sets are bit arrays in both systems.
       int nd = static_cast<int>(a[0]);
       if (nd < 0 || nd > 4096) { *out = Sys::fail(d::EINVAL_); return true; }
       bool ps = n == B_pselect || n == B_pselect_nocancel;
@@ -1117,8 +1118,17 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         int64_t ms = sec * 1000 + (sub + 999999) / 1000000;
         timeout = ms > INT32_MAX ? INT32_MAX : static_cast<int>(ms);
       }
-      int r = poll(fds.data(), fds.size(), timeout);
-      if (r < 0) { *out = Sys::fail(d::err(errno)); return true; }
+      int r, err = 0;
+      if (ps && a[5]) {
+        // OpenSSH's sshd blocks SIGCHLD and waits for it here: without the mask it never wakes.
+        uint32_t dmask;
+        memcpy(&dmask, gp<uint8_t>(a[5]), sizeof dmask);
+        r = idroid::guest_pselect_wait(c.th, dmask, fds.data(), fds.size(), timeout, &err);
+      } else {
+        r = poll(fds.data(), fds.size(), timeout);
+        if (r < 0) err = d::err(errno);
+      }
+      if (r < 0) { *out = Sys::fail(err); return true; }
       for (int k = 0; k < 3; ++k)
         if (sets[k]) memset(sets[k], 0, (static_cast<size_t>(nd) + 31) / 32 * 4);
       int ready = 0;

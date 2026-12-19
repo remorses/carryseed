@@ -18,6 +18,7 @@ export const pages = [
   { src: 'docs/packages.md', id: 'packages', label: 'Packages & tweaks (Irisin)' },
   { src: 'docs/agents.md', id: 'agents', label: 'Agents (MCP)' },
   { src: 'docs/tweak-development.md', id: 'tweak-development', label: 'Developing tweaks' },
+  { src: 'docs/device-tools.md', id: 'device-tools', label: 'Tools on the device' },
   { src: 'KNOWN-ISSUES.md', id: 'known-issues', label: 'Known issues', cut: "The rest of this file is iDroid's" },
   { src: 'tools/mac-panel/README.md', id: 'mac-app', label: 'The Mac app' },
   { src: 'docs/vm.md', id: 'build', label: 'Build Carryseed' },

@@ -117,7 +117,9 @@ Also known:
   Wi-Fi only. They take packages and tweaks since 0.9.3 (tried on the iPad mini; not
   yet on the iPad Air).
 - Packages (since 0.4, [guide](docs/packages.md)): since 0.10.0 a first setup installs Irisin as the
-  package manager; a device set up before keeps Sileo. Since 0.10.0 too, on every device with
+  package manager; a device set up before keeps Sileo. Sileo can be installed beside Irisin, as a
+  package ([guide](docs/packages.md#sileo-on-a-new-device); tried on RootHide in 0.10.13, where its
+  web links answer "Invalid URL" and a source is added by hand). Since 0.10.0 too, on every device with
   packages: their LaunchDaemons are loaded at each start of iOS (not jobs marked Disabled, nor
   the bootstrap's `shshd`), their `launchctl` is the real one except for restarts (before, it did
   nothing), and their apps run in place from the packages' `Applications`. `irisin-cli`, Irisin's
@@ -129,7 +131,9 @@ Also known:
   the Home Screen and that the Home Screen "was not updated"; the app is there all the same
   (Carryseed's installer registered it first). Irisin updating itself was not tried. Of the other
   OwnGoal apps, Xrash, Fila and Inspector were tried (they install and open, rootless and
-  RootHide; Inspector lists every process since 0.10.4), Apelin builds a tweak since 0.10.1, and
+  RootHide; Inspector lists every process since 0.10.4, and a process's threads and open files
+  since 0.10.14, where another process's thread names end at 15 characters), Apelin builds a
+  tweak since 0.10.1 and its widget shows (looked at in 0.10.14), and
   Irisin often ended at its first launch after a start of the device, until 0.10.8.
   iGhostVT, which stayed at "Connecting…", opens a shell since 0.10.3 (and `tty` in it names
   the terminal since 0.10.6). The extensions of apps from packages (widgets, Live Activities) run since 0.10.5:
@@ -159,18 +163,22 @@ Also known:
   pastes the Mac's if that changed since. Not on Apple Watch.
 - Ports (since 0.10.2): what listens in iOS is reached from the Mac only through
   `carryseed forward` ([guide](docs/packages.md#reach-a-port-of-the-device-from-the-mac)), TCP
-  only, until the device stops; there is no window for it yet. The OpenSSH package's server does
-  not answer on port 22 (launchd's start per connection does not work here): run `sshd` on
-  another port by hand.
+  only, until the device stops; there is no window for it yet. The OpenSSH package's server
+  answers on port 22 since 0.10.10 (launchd's start per connection gave it no connection
+  before), and a login with a key, `scp` and `sftp` work. Until 0.10.13 a command given to `ssh`
+  often printed its output and then the session stayed open (`pselect` did not apply its signal
+  mask, so sshd never heard its child end).
 - Developing tweaks (since 0.9, [guide](docs/tweak-development.md)): tried on an iPhone Duo, an
   iPhone 14 and (since 0.9.3) an iPad mini with rootless packages on a Mac with an M6. Not tried: a real Theos project (a package made
   with `dpkg-deb` was), RootHide (`tweak setup` refuses it; install
   packages in the package manager there). There is no debugger. Since 0.9.11 a program that dies of a fault or an abort leaves a crash
   report in iOS's own folder and format (`carryseed crash show`), written by Carryseed's kernel
   stand-in and not by iOS's crash reporter: it has no symbol names, thread names or queues, and
-  a program that another one ends with a signal leaves none. Since 0.10.7 a task's own Mach
-  exception handler (`task_set_exception_ports`) is sent its faults and can let the thread go
-  on; a thread's own handlers are not sent to. Before 0.9.11 there was no report,
+  a program that another one ends with a signal leaves none, nor (since 0.10.15, as on a
+  phone, whose crash reporter has stopped by then) one that dies while iOS shuts down. Since
+  0.10.7 a task's own Mach exception handler (`task_set_exception_ports`) is sent its faults
+  and can let the thread go on, and since 0.10.9 a thread's own handlers too; a program's own
+  signal handler for a fault (`SIGSEGV`, `SIGBUS`) is not called yet. Before 0.9.11 there was no report,
   and a crash's reason came only from what SpringBoard printed. `tweak install` watches SpringBoard
   only; a tweak that crashes an app is yours to remove. Before 0.9.4, after a tweak that
   crashed SpringBoard was taken out, the device could stay in safe mode (the request to

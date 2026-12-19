@@ -1,0 +1,4 @@
+read a user's quota on /: r=-1 errno=45
+turn quotas on, /: r=-1 errno=45
+a path not there: r=-1 errno=2
+end: reached

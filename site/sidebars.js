@@ -2,7 +2,7 @@
 // The documents themselves come from the repository (scripts/sync-docs.mjs).
 export default {
   docs: [
-    { type: 'category', label: 'Using Carryseed', collapsible: false, items: ['user-guide', 'packages', 'agents', 'tweak-development', 'known-issues', 'mac-app'] },
+    { type: 'category', label: 'Using Carryseed', collapsible: false, items: ['user-guide', 'packages', 'agents', 'tweak-development', 'device-tools', 'known-issues', 'mac-app'] },
     { type: 'category', label: 'Building & developing', items: ['build', 'development', 'building', 'abi-tests'] },
     { type: 'category', label: 'How it works', collapsible: false, items: ['how-it-works', 'mac-architecture', 'mac-gpu', 'metal-backend', 'architecture'] },
     { type: 'category', label: 'Project', items: ['contributing', 'trademarks'] },

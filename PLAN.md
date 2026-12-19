@@ -769,8 +769,39 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
    - [x] 0.10.6（2026-12-19，build 83）伪终端有 Darwin 的名字：`ttyname` 是列出 `/dev`、逐项 `lstat` 比设备号，而这里的 `/dev` 是空目录、从端叫 `/dev/pts/N`。现在 `TIOCPTYGNAME` 给 `/dev/ttysNNN`，路径解析把它引到 Linux 的 `/dev/pts/N`（后面没有终端时引到根里同名的空文件），启动时在根的 `/dev` 里放好 256 个名字。`tests/guest/ttyname.c`（这台 Mac 的 XNU 上同样通过）。iGhostVT 里 `tty` 答 `/dev/ttys000`。
    - [x] 0.10.7（2026-12-19，build 84）Mach 异常投递（任务一级）：`task_set_exception_ports`/`task_get_exception_ports`/`task_swap_exception_ports` 真的记下端口、behavior 和 flavor（fork 继承，任务结束时放掉）；客体线程出错（SIGSEGV/SIGBUS → EXC_BAD_ACCESS，SIGILL → EXC_BAD_INSTRUCTION，brk → EXC_BREAKPOINT）时，出错线程按 behavior 发 `mach_exc.defs`/`exc.defs` 的消息（EXCEPTION_DEFAULT、_STATE、_STATE_IDENTITY，带不带 MACH_EXCEPTION_CODES 都行），等回信；回 KERN_SUCCESS 就带着回信里的线程状态继续跑，否则照旧变成信号并写崩溃报告。等回信的线程可以被 `thread_get_state`/新加的 `thread_set_state` 读写。`tests/guest/machexc.c` 在设备里和这台 Mac 的 XNU 上输出一致。**没做**：线程一级和主机一级的端口（照收不存）、两个 PROTECTED behavior、不是出错引起的异常（EXC_SOFTWARE、EXC_CRASH、EXC_RESOURCE、EXC_GUARD、EXC_CORPSE_NOTIFY）、ReportCrash 要的尸体；`thread_set_state` 对签过名的指针只去掉签名位、不验证（XNU 会验）。崩溃报告仍由 ikernel 自己写。
    - [x] 0.10.8（2026-12-19，build 85）Irisin 开机后第一次打开常崩（Test Duo 上 7 次开机崩 4 次，`memmove` 往新内存写时 SIGSEGV/保护错）：出错地址所在的映射在报告时已经是可写的。原因是写时复制的只读范围被两个线程同时写：两个都出错，第一个把范围恢复成可写并忘掉它（`memobj::on_write_fault`），第二个进处理函数时找不到记录，就当成真错。现在最近恢复过的范围记 2 秒，第二个线程的写照样重来；`vm::write_held` 同理记住最近放开的 8 个范围（连续把几段内存变成可共享时，前一段里出的错可能在后一段被占着时才到处理函数）。修后连续 5 次开机首次打开都没崩。另：出错报告现在带出错地址处宿主的映射（`map` 行）和最近占用的范围，分得清"内存在但不让写"和"内存不在"。
+   - [x] 0.10.9（2026-12-19，build 86）Mach 异常投递补到线程一级：`thread_set_exception_ports`/`thread_get_exception_ports`/`thread_swap_exception_ports` 记在线程上（线程结束时放掉，fork 的子进程不继承，同 XNU）；出错时先问线程自己的处理端口，它不接再问任务的。`tests/guest/machexc.c` 加了这两种情况，设备里和这台 Mac 的 XNU 上输出一致。仍没做：主机一级、两个 PROTECTED behavior、非出错类异常、调试器。
+   - [x] 0.10.10（2026-12-19，build 87）launchd 按连接启动的任务（`inetdCompatibility`，OpenSSH 的 sshd）拿到连接：launchd accept 之后把套接字做成 fileport，由 xpcproxy 用 `posix_spawn` 的文件动作 FILEPORT_DUP2（类型 4）接到任务的 0 和 1 上；内核没实现这一种动作，sshd 的标准输入输出不是套接字，写完 banner 就以 255 退出。现在实现了（`kernel/proc.cpp`），`posix_spawn` 的文件动作也进了 `--log load`。验证：设备里和经 `forward port=22` 从 Mac 上都读到 `SSH-2.0-OpenSSH_9.7`，`ssh` 走到认证阶段。用一把测试密钥登录 mobile 成功（`id`、带终端时 `tty` 答 `/dev/ttysNNN`）；密钥要放在包环境的家目录 `/var/jb/var/mobile/.ssh/authorized_keys`（第一次放到 `/var/mobile` 被拒，是放错了地方）。`scp`（新旧两种协议）、`sftp`、管道输入、30 万字节输出都通，3 MB 文件上传三次、下载比对一致；第一次 `scp` 卡住过一回，之后没再出现，原因不明。
+   - PR #9 第 6 项量过后不做：开机时 `e2fsck -p` 在两台测试设备的 64 GiB 数据盘上不到 10 毫秒，没有可省的；`noatime` 不取（Linux 默认的 relatime 与 APFS 默认只在 atime 早于 mtime 时更新的做法相当，改成 noatime 反而偏离）；`commit=30` 是拿耐久换的，不取。
+   - PR #9 的"vCPU 数取性能核数"（`hw.perflevel0.physicalcpu`）核对后不做：这台 M6 有三级核（Super 2、Performance 4、Efficiency 6），按它取会把默认从 8 个 vCPU 降到 2 个。现在的默认 `min(max(2, 核数 - 2), 8)` 留着。其余五项仍未做。
+   - issue #1（微信启动即 brk）2026-12-19 关闭：0.9.11 起不再出现，0.10.8 在 RootHide 的 iPhone 14 上多次开机都停在登录页；登录没试。
+   - CI 的 `loopdgram` 只在 CI（ubuntu-24.04-arm，`IDROID_TARGET=local`）上失败、设备里通过：已连接的客户端在服务端重启后 `write` 得到 ECONNREFUSED，即 `net_lo_reconnect` 没接上。读代码没找到原因（CI 的共享目录路径长，走的是 `/proc/self/fd/N/./udpPORT` 这种名字，设备里走短路径，这是已知的唯一差别），本机没有能复现的环境。
    - 这一晚看到、没修的：SpringBoard 在 Duo 上崩过一次（SIGBUS，reims-graphics 里 ImageIO 的 ASTC 拷贝按未压缩的 158×158 去读一个 25864 字节的 ASTC 文件，读过了映射的末尾）；locationd 每几分钟崩一次是栈溢出（sp 到了 8 MiB 主线程栈的底，像是无限递归）；Irisin 的两条外观警告；按需启动的 sshd 不给 banner；CI 上 loopdgram。
    - 版本号是顺序；摸底时一装就能用的那一项不单独发版。
+   - [x] 0.10.11（build 88）设置了 set-user-ID 位的程序以文件主人的身份运行，包里的 setuid 和 sticky 位保留下来（老设备修一次）；mobile 能用 `sudo`。
+   - [x] 0.10.12（build 89）Inspector 的 Loaded Modules：dyld 登记的 `dyld_all_image_infos` 记在进程上，`task_info(TASK_DYLD_INFO)` 照 XNU 回答；实现 `mach_vm_read_overwrite`（任务端口和只读任务端口）。
+
+**已知问题总表与后续版本（2026-12-19 整理，用户定"写进规划并开始"）**
+
+为什么总有新问题：ikernel 里没实现的调用记一笔、回个空答案（代码里这样的地方还有 92 处）。系统 App 早已跑通；OwnGoal 的工具专用内核里平时没人碰的角落，每接一个就踩到一个。今后不等用户撞上再修，主动把缺口扫出来（0.10.14）；几个修复攒成一版再发，不再一项一版。
+
+已知问题（不含"不做"的那些）：
+- 内核兼容：ssh 会话输出完不退出、`scp` 卡过一次；RootHide 上 `carryseed exec sh=` 找 `/var/jb` 的 shell；RootHide 的 `/var/tmp` 没有 sticky 位；CI 的 `loopdgram`；locationd 栈溢出反复崩（0.10.15：只在关机时，不再留报告）；Duo 上 SpringBoard 一次 SIGBUS（ASTC，0.10.15 修了文件末页）；故障信号不交给程序自己的处理函数；`PROC_PIDREGIONPATHINFO` 没实现（0.10.14 补上）；Mach 异常缺主机一级、PROTECTED、非出错类和尸体；崩溃报告无符号；经链接启动的进程路径记链接本身（XNU 记目标）；ApelinWidgets 在 0.10.5 之后没复核（0.10.14 看过，能显示）。
+- Irisin：`irisin-cli` 找不到 App 目录；装 App 后误报 "Unable to add"；刚装好几秒内打开的 App 从副本运行。
+- 硬件和机型：Duo 展开瞬间黑屏、合上时偶有横着的帧、不能横屏、展开后相机预览黑、原始加速度计和陀螺仪无数据；旋转不转 CoreMotion 的重力；定位弹窗小地图黑、卫星图暗（HEVC）；iPad Air 的包、18 Pro 上的 tweak、M5 Mac 没验证（Fila 0.8.9 在 0.10.14 验过）。
+- Mac 端：剪贴板单向；端口转发无界面、无 UDP、重启不恢复。
+- PR：#14 Vision Pro（backboardd 反复中止）；#9 还有五项。
+
+顺序：
+- [x] 0.10.13（2026-12-19，build 90）收尾稳定。CI 的 `loopdgram`：`write`/`writev` 走 `net_dgram_write`（4d81ed53 起），那里没有 `net_lo_reconnect`，设备上同样会错（在 CI 上加跟踪找到的），CI 全绿。ssh 命令不退出：`pselect` 丢掉了信号掩码，sshd 屏蔽 SIGCHLD 后在 `pselect` 里等它，子进程成了没人收的僵尸；现在照 `sigsuspend` 的做法等待（`guest_pselect_wait`），`sigpending` 也不再总答空集；`tests/abi/pselect` 与这台 Mac 的 XNU 一致。RootHide 的 `exec sh=`（web panel 把 `/var/jb/` 换成 jbroot）和 `var/tmp` 的 sticky 位。用户加的两项：Irisin 旁边手动装 Sileo 可行（RootHide 上 apt 装 2.5.1，开、手动加源、装 Tumble；它的 `sileo://source/` 链接答 "Invalid URL"）；mtweak.dev 源页面加了 Add to Irisin（`irisin://repository/add?url=…`，Irisin 开着和关着都试过）。另见：新 RootHide 设备的 `apt-get update` 说 RootHide 的 Procursus 源未签名（bootstrap 的 keyring 缺 `664421BE84375685`），上游的事。没试：rootless 上手动装 Sileo。
+- [x] 0.10.14（2026-12-19，build 91）主动排查。RootHide 的 Test 14 上装 OwnGoal 六个工具（Irisin、Fila 0.8.9、iGhostVT、Inspector、Xrash、Apelin），连同 22 个常用 App 都操作一遍，开着 `--log missing` 计数。按次数补上：`thread_info`（basic、identifier、extended，线程名）、`kern.clockrate`、`proc_info` 的打开文件列表、工作目录、`PROC_PIDREGIONPATHINFO`、线程列表和线程信息、`proc_pidfdinfo`（文件和套接字）、`task_info` 的 basic、VM、power、`__disable_threadsignal`、`F_PREALLOCATE`、`F_SINGLE_WRITER`、`FIODTYPE`、`quotactl`（ENOTSUP，同 APFS）、`EVFILT_VNODE`（用 inotify）；sysctl 缓冲区不够时字符串也回 ENOMEM。12 个新 ABI 测试在这台 Mac 的 XNU 上录，设备上一致；唯一列入 deviations 的是 vnodenote 里 ftruncate 加长文件（inotify 当写）。效果：Inspector 的 Threads 和 Open Files 能用了（别的进程的线程名只有 15 个字符，Linux 的限制）。复核：Fila 0.8.9 能浏览；ApelinWidgets 在主屏上显示（Chats）；Wallet 打不开是 Carryseed 不让 agent 碰它（设计如此）。还剩的缺口（下次）：IOKit 显示和 IOSurface 的近似、`MEMORYSTATUS`（-14）、`fcntl 94`、`map_with_linking_np`、`fchmod_extended`、`LISTCOALITIONS`。
+- [x] 0.10.15（2026-12-19，build 92）locationd 栈溢出、SpringBoard 的 ASTC SIGBUS。0.10 到此结束。
+   - locationd：只在关机时崩。launchd 关机先停掉 systemstatusd，locationd 收到 SIGTERM 后在清理里由 SystemStatus 的发布端重发状态记录（"Re-sending change record"），同步发送立刻失败、错误处理又重发，直到 8 MiB 栈用完；真机上这时 ReportCrash 已停，不留报告。现在 ikernel 记下 launchd 关机时写的 `kern.willshutdown`（照 XNU 可读回，只有 root 能写），之后不再写崩溃报告；递归本身是固件的，没改。`tests/abi/willshutdown` 与这台 Mac 的 XNU 一致。
+   - SpringBoard 的 SIGBUS：iOS 的页是 16 KiB，VM 里 Linux 的页是 4 KiB。映射一个文件，文件结尾所在那一页剩下的部分在 XNU 读到 0，在这里结尾之后整个的 4 KiB 页读了就 SIGBUS（25864 字节的 ASTC 文件，28672 到 32767）。`mmap` 现在给那几页放上零页；`tests/abi/mmapeof`（私有、可写、共享三种）与 XNU 一致。Duo 上那次没能重现，原因按崩溃记录和这个差异判断。
+   - 顺带：`--only` 可以重复给（Mac 应用按逗号拆内核参数）。
+   - 查到没修的：程序自己为 SIGSEGV/SIGBUS 装的信号处理函数不会被调用（故障只走 Mach 异常端口，否则写崩溃报告）。
+- [ ] 0.11 Skydive（见下）。
+- [ ] 0.12（候选）Vision Pro（#14），#9 里真正有用的性能项。
+- [ ] 1.0 数据盘快照与回滚、自动更新、KNOWN-ISSUES 里能修的修完。
 5. **0.11 Skydive（内置助手）**（2026-12-19 用户定：由 0.10 改为 0.11.0；本文件里更早写的"0.10 Skydive""0.10 内置助手"指的都是它）：0.10 之后开始。动手前要用户定的三件事不变：用哪家模型或让用户自己选、key 存哪、语音是按住说话还是说出几个词自动开始。
 6. **1.0**：自动安装更新、数据盘快照、打磨。不提前。
 

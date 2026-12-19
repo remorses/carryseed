@@ -1,0 +1,9 @@
+/dev/null: r=0 type 2
+/dev/zero: r=0 type 2
+/dev/urandom: r=0 type 0
+a file: r=-1 errno=25
+a directory: r=-1 errno=25
+a pipe: r=-1 errno=25
+a socket: r=-1 errno=102
+closed: r=-1 errno=9
+end: reached

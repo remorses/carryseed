@@ -1,0 +1,17 @@
+self threads: 3
+self thread ids: 3
+worker's id listed: yes
+worker's handle listed: yes
+worker by handle: r=112 errno=0 waiting, name "abi-worker-a"
+worker by id: r=112 waiting, name "abi-worker-a"
+a handle that is none: r=0 errno=3
+a byte short: r=0 errno=12
+room for one handle: r=8
+self list: r=whole handles errno=0
+self ids: as many as handles yes
+self named thread: by handle found, by id found, waiting yes
+child threads: 2
+child list: r=whole handles errno=0
+child ids: as many as handles yes
+child named thread: by handle found, by id found, waiting yes
+end: reached

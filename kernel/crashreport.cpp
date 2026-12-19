@@ -834,6 +834,15 @@ void report(const Cause& c) {
     }
     return;
   }
+  if (proc::will_shutdown()) {
+    // launchd is shutting the system down: on a phone ReportCrash has been stopped with the
+    // other services by now, and a process that ends badly while it is told to stop leaves no
+    // report. (locationd does at every stop: its SystemStatus publisher re-sends to the
+    // systemstatusd that has already gone, until its stack runs out.)
+    logf("ikernel: no crash report for %s: the system is shutting down", g_exe_path);
+    g_state.store(2, std::memory_order_release);
+    return;
+  }
   const int saved = errno;
   static char guest_path[path::kMax];
   const char* why = nullptr;

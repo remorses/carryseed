@@ -49,19 +49,22 @@ packages (choose **Off**, then **Remove Packages…**, below).
 Irisin keeps its own list of repositories, apart from apt's. `apt` on the command line still has
 Procursus, Chariz and Havoc in its sources files (and RootHide's on RootHide).
 
-From OwnGoal Packages these were tried, on rootless and RootHide:
+What each of these tools is, its project and how to install and use it is in
+[Tools on the device](device-tools.md). From OwnGoal Packages these were tried, on rootless and RootHide:
 
 - **iGhostVT**, a terminal: since 0.10.3 it opens a shell (`zsh`, as `mobile`) with the
   Procursus tools in its `PATH` (`apt`, `dpkg`, the core utilities). Since 0.10.6 the terminal
   has a name as on iOS (`tty` says `/dev/ttys000`).
-- **Fila**, a file manager: opens and browses.
+- **Fila**, a file manager: opens and browses (0.8.9 was tried in 0.10.14).
 - **Inspector**, a process viewer: since 0.10.4 it lists every process with its memory and
-  processor use (before, only its own daemon). `ps -ax` in a root shell lists them since 0.10.3.
+  processor use (before, only its own daemon), and since 0.10.14 a process's threads and open
+  files. `ps -ax` in a root shell lists them since 0.10.3.
 - **Xrash**, crash reports: opens.
 - **Apelin**, an IDE: see [Developing tweaks](tweak-development.md#on-the-device-apelin).
 
 Since 0.10.5 the extensions of these apps run (iGhostVT's shows its session beside the
-clock); before, each ended as it started. Their widgets on the Home Screen were not looked at.
+clock); before, each ended as it started. Apelin's widget shows on the Home Screen (looked at in 0.10.14);
+the others' widgets were not looked at.
 
 ### Devices set up before 0.10 (Sileo)
 
@@ -75,6 +78,22 @@ there with Sileo in Irisin's place. What differs:
 
 To get Irisin on such a device, add `https://apt.owngoal.dev` in Sileo and install **Irisin**, or
 remove the packages (**Remove Packages…**, below) and turn them on again.
+
+### Sileo on a new device
+
+A device set up since 0.10 has Irisin; Sileo can be added beside it, as a package. In Irisin,
+search for **Sileo** and install it, or in a root shell (`carryseed exec sh=…`):
+
+```sh
+apt-get install org.coolstar.sileo
+```
+
+Tried in 0.10.13 on a RootHide iPhone 14: Sileo 2.5.1 from RootHide's source installs, opens,
+adds a source by hand (Sources, then +) and installs packages from it (Tumble, with ElleKit and
+PreferenceLoader). Its **Add to Sileo** links from web pages answer "Invalid URL" there: add the
+address by hand. On a fresh RootHide device `apt-get update` says RootHide's Procursus source "is
+not signed": the keyring its bootstrap brings lacks the key that source signs with now
+(`664421BE84375685`). Sileo installed from it all the same. Rootless was not tried.
 
 ## Use tweaks
 
@@ -132,9 +151,11 @@ connection is closed at once. It needs "Let agents control devices" in Settings 
 other commands that act on a device do. The device's own service ports (8080, 27042 to 27048)
 are not forwarded.
 
-The OpenSSH package's server does not answer on port 22 yet: launchd starts it per connection
-there, and that start does not work in Carryseed. Run it yourself on another port
-(`/var/jb/usr/sbin/sshd -D -p 2223`) and forward that one.
+Since 0.10.10 the OpenSSH package's server answers on port 22 (`carryseed forward port=22`):
+launchd starts it per connection, and before, that start gave it no connection. A login with a
+key works, with a terminal too. The key goes in the packages' home of the user, not iOS's:
+`/var/jb/var/mobile/.ssh/authorized_keys` on a rootless device. `scp` and `sftp` copy files
+both ways. Before 0.10.13 a command over ssh often stayed open after its output.
 
 ## Turn it off
 

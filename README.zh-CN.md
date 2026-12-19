@@ -56,9 +56,23 @@ Carryseed 只在 Apple Silicon 的 macOS 上运行。应用会启动自带的小
   Mac 键盘作为硬件键盘，Home / 电源 / 音量按键，声音从 Mac 扬声器输出，设置窗口里可以调电量和充电状态。
 - 把未加密的 `.ipa` 拖到窗口上即可安装自己的应用。
 - 49 个系统自带应用都能打开，主屏幕有壁纸。
-- 软件包和插件（0.4）：[Sileo](https://getsileo.app/) 包管理器和 rootless 的 Procursus 软件包，
-  以及用 ElleKit 注入 SpringBoard 和应用的插件（tweak）。两者默认关闭，在“设置 > Packages”里打开
-  （[说明](docs/packages.md)）。
+- 多台设备并排（0.6 起）：iPhone、iPhone Duo（可折叠，铰链可停在任意角度）、iPad 和 Apple Watch，
+  主窗口列出所有设备。
+- 软件包和插件（0.4）：[Irisin](https://github.com/Lakr233/Irisin) 包管理器（0.10 起；之前设置的设备保留
+  Sileo）和 Procursus 软件包，rootless 或 RootHide（0.5）二选一，以及用 ElleKit 注入 SpringBoard
+  和应用的插件（tweak）。默认关闭，在“设置 > Packages”里打开（[说明](docs/packages.md)）。
+- 让 AI 操作它（0.7、0.8）：默认关闭；打开后，Claude Code 这样的 agent 可以看设备屏幕、读文字、
+  点按、滑动和输入。窗口上能看到它在做什么，有停止按钮，付款、发送、删除之前会先问你
+  （[说明](docs/agents.md)）。
+- 开发插件（0.9）：在 Mac 上构建，`carryseed tweak install` 把它装进设备、重启 SpringBoard 并告诉你
+  是否加载成功；让 SpringBoard 崩溃的插件会被自动取出，`carryseed log` 读日志，`carryseed crash`
+  读崩溃报告（[说明](docs/tweak-development.md)）。配合 [mtweak](https://mtweak.dev/docs/agent/)
+  的 skill，大部分工作可以交给 agent（[视频](https://youtu.be/OD_8J5LhfQ4)）。
+- 设备上的开发工具（0.10）：开源 IDE [Apelin](https://github.com/owngoal-dev/Apelin) 能在 iOS 里构建插件，
+  终端（iGhostVT）、进程查看器（Inspector）和文件管理器（Fila）可从 Irisin 安装使用
+  （[安装和用法](docs/device-tools.md)）。
+  `carryseed forward` 把 Mac 的端口接到设备里的端口，`ssh`、`scp`、`sftp` 可以连到 OpenSSH 包在
+  22 端口上的服务。
 
 图形直接走 Mac 自己的 Metal，视频播放和录制走 Mac 的媒体引擎。还不能用的功能见
 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)。
@@ -116,8 +130,15 @@ brew install --cask everettjf/tap/carryseed
 | 0.1.x | 首个公开版本：iOS 在 Mac 上启动，自带应用可用，能安装自己的 `.ipa`，带壁纸和完整外观 |
 | 0.2.x | Mac 的 GPU：iOS 用 Mac GPU 上的 Metal 和 OpenGL ES 绘制，视频走 Mac 的 VideoToolbox，macOS 27 上一个 libkrun 虚拟机；更好的应用安装（带进度的队列、已安装应用列表，可卸载和更新），以及正常的 iOS 关机 |
 | 0.3.x | Metal 直通 Metal：iOS 的 Metal 直接跑在 Mac 的 Metal 上，中间不再经过 Vulkan，应用打开快约四分之一、CPU 占用更低；Safari 视频能播放，相机录像能保存 |
-| **0.4** | **软件包和插件**（当前），rootless 方式，默认关闭：Sileo 包管理器和 Procursus 软件包（打开时从各自项目下载），插件注入 SpringBoard 和应用，并有安全模式指出导致崩溃的插件 |
-| 以后 | roothide 方式的插件（每个应用自行选择加载，未加载的应用看到的是原版 iOS）；ARM Linux 和 Windows |
+| 0.4 | 软件包和插件，rootless 方式，默认关闭：包管理器和 Procursus 软件包（打开时从各自项目下载），插件注入 SpringBoard 和应用，并有安全模式指出导致崩溃的插件 |
+| 0.5 | RootHide 方式的软件包，与 rootless 二选一：插件只进入你选的应用 |
+| 0.6 | 硬件和系统接口：横屏、内存不足时关闭后台应用；多台 iPhone 并排（0.6.3）、Apple Watch（0.6.4）、iPhone Duo（0.6.6，0.8.5 起可展开，0.8.7 起铰链可停在任意角度）、iPad（0.6.7）、列出所有设备的主窗口（0.6.8）和机型列表（0.6.10） |
+| 0.7 | 让 AI 替你操作 iPhone，第一部分：本地 MCP 服务器（默认关闭）让 Claude Code 这样的 agent 看屏幕、读文字、点按、滑动、输入和打开应用（[docs/agents.md](docs/agents.md)）；`carryseed skill install` 把 skill 交给你的 agent |
+| 0.8 | 第二部分，看得见、管得住：窗口显示 AI 在做什么并有停止按钮；付款、发送、删除之前先问你；可以不让它碰某些应用；能输入任何语言 |
+| 0.9 | 开发插件的地方，先在 iPhone Duo 上：Mac 上构建，`carryseed tweak install` 装进设备并告诉你 SpringBoard 是否加载；崩溃的插件自动取出；`carryseed log` 读日志（[docs/tweak-development.md](docs/tweak-development.md)）。0.9.11：崩溃报告（`carryseed crash`）。0.9.12：iOS 自己重启后设备会回来 |
+| **0.10** | **设备上的开发工具**（当前）：新设置的设备用 Irisin 作包管理器（0.10.0）；设备上的 IDE Apelin 能构建插件（0.10.1）；`carryseed forward` 把 Mac 的端口接到设备里（0.10.2）；终端 iGhostVT、进程查看器 Inspector、文件管理器 Fila 可用（0.10.3、0.10.4），它们的扩展也能运行（0.10.5）；终端有自己的名字（0.10.6）；程序出错时会询问它自己的 Mach 异常处理者（0.10.7、0.10.9）；OpenSSH 包的服务在 22 端口应答（0.10.10） |
+| 0.11 | 对它说话（Mac 自带的语音识别），以及用你自己的 API key 的内置助手 |
+| 1.0 | 稳定版：自动更新、可以回退的 iOS 数据快照，能修的已知问题都修掉 |
 
 详情见 [PLAN.md](PLAN.md) 第 8 节。
 
@@ -136,7 +157,7 @@ iPhone 和 Apple Silicon Mac 都是 arm64 架构，所以只需要替换内核�
 - **描述硬件，而不是模拟硬件。** 显示、触摸、按键、扬声器和电池都以 iOS 自己的设备形式呈现，
   通过本地链路连接到 Mac。
 - **rootless 的软件包和插件（0.4）。** 打开后，Carryseed 从各自项目下载 Procursus bootstrap 和
-  Sileo，解压到数据盘的 `/var/jb`；Sileo 用 apt 安装软件包，ElleKit 把插件加载进 SpringBoard
+  Irisin（0.10 起；之前是 Sileo），解压到数据盘的 `/var/jb`；Irisin 安装软件包，ElleKit 把插件加载进 SpringBoard
   和应用。`ikernel` 提供 dpkg 需要的支持（`#!` 脚本、软件包路径）；整个过程不涉及越狱。
 - **一个小虚拟机。** 应用的 `krun-vm` 用 libkrun 在苹果的 Hypervisor 框架上启动 Linux 虚拟机；
   它的内存是 `gpu-host` 也能映射的共享内存，网络经过 gvproxy。
@@ -153,7 +174,10 @@ iPhone 和 Apple Silicon Mac 都是 arm64 架构，所以只需要替换内核�
 | 文档 | 内容 |
 | --- | --- |
 | [docs/user-guide.md](docs/user-guide.md) | 安装和使用 Carryseed |
-| [docs/packages.md](docs/packages.md) | 软件包和插件：Sileo、Procursus 和 ElleKit（0.4） |
+| [docs/packages.md](docs/packages.md) | 软件包和插件：Irisin（0.10 之前是 Sileo）、Procursus 和 ElleKit（0.4） |
+| [docs/tweak-development.md](docs/tweak-development.md) | 在设备上开发插件：安装、日志、崩溃报告、示例（0.9） |
+| [docs/device-tools.md](docs/device-tools.md) | 设备上的工具：Irisin、Apelin、iGhostVT、Inspector、Fila、Xrash、OpenSSH 是什么、项目链接、怎么装怎么用（0.10） |
+| [docs/agents.md](docs/agents.md) | 让 AI 操作设备：`carryseed` 命令和 MCP 服务器（0.7） |
 | [docs/how-it-works.md](docs/how-it-works.md) | Carryseed 运行 iOS 的原理 |
 | [docs/mac-architecture.md](docs/mac-architecture.md) | Mac 上和虚拟机里的各个部件及其连接 |
 | [docs/vm.md](docs/vm.md) | 自己构建 Carryseed.app |

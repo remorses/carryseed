@@ -19,7 +19,7 @@
 #include "../../kernel/shm.h"
 
 namespace idroid {
-int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg) {
+int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg, bool) {
   return pthread_create(t, attr, fn, arg);
 }
 namespace kevent {

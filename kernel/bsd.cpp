@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/sysmacros.h>
 #include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -416,9 +417,24 @@ Sys do_mmap(const uint64_t* a) {
     if (!(flags & d::MAP_FIXED_)) vm::release(addr, len);
     return Sys::fail(d::err(e));
   }
+  struct stat st;
+  const bool have_st = !anon && fstat(fd, &st) == 0;
+  if (have_st && S_ISREG(st.st_mode) && st.st_size > off) {
+    // The page the file ends in reads as zeros past the end, on a phone: its pages are 16 KiB.
+    // The Linux pages here are 4 KiB, and the ones of that page wholly past the end would raise
+    // SIGBUS (an image decoder reading a little past an ASTC file took SpringBoard down so); they
+    // are given zero pages. Pages past the one the file ends in fault, as on a phone.
+    const uint64_t in_file = static_cast<uint64_t>(st.st_size - off);
+    const uint64_t host_page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    const uint64_t from = (in_file + host_page - 1) & ~(host_page - 1);
+    uint64_t to = vm::round_up(in_file);
+    if (to > len) to = len;
+    if (from < to)
+      mmap(reinterpret_cast<void*>(addr + from), to - from, code ? prot | PROT_WRITE : prot,
+           MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  }
   if (code) {
-    struct stat st;
-    if (fstat(fd, &st) == 0 && st.st_size > off) {
+    if (have_st && st.st_size > off) {
       uint64_t in_file = static_cast<uint64_t>(st.st_size - off);
       const uint64_t bytes = (in_file < len ? in_file : len) & ~3ull;
       loader::rewrite_tpidrro(addr, bytes);
@@ -501,6 +517,38 @@ Sys do_fcntl(const uint64_t* a) {
       size_t len = strnlen(guest, 1023);
       memcpy(gp<char>(arg), guest, len);
       gp<char>(arg)[len] = '\0';
+      return Sys::ok();
+    }
+    case 42: {  // F_PREALLOCATE (fstore_t: flags, posmode, offset, length, bytesalloc out)
+      // Space for a regular file opened for writing, from its physical end (F_PEOFPOSMODE, the
+      // only mode APFS takes), the size left as it is: Linux's fallocate KEEP_SIZE. A file
+      // system that cannot (EOPNOTSUPP) is answered as one that did: it is a hint.
+      struct stat st;
+      if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
+      int fl = fcntl(fd, F_GETFL);
+      if (!S_ISREG(st.st_mode) || (fl & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EBADF_);
+      if (!arg || !vm::range_in_guest(arg, 32)) return Sys::fail(d::EFAULT_);
+      uint8_t* fs = gp<uint8_t>(arg);
+      int32_t posmode;
+      int64_t off, len, got = 0;
+      memcpy(&posmode, fs + 4, 4);
+      memcpy(&off, fs + 8, 8);
+      memcpy(&len, fs + 16, 8);
+      memcpy(fs + 24, &got, 8);
+      if (posmode != 3 || len < 0) return Sys::fail(d::EINVAL_);
+      if (!len) return Sys::ok();
+      int64_t base = static_cast<int64_t>(st.st_blocks) * 512;
+      if (base < st.st_size) base = st.st_size;
+      if (fallocate(fd, FALLOC_FL_KEEP_SIZE, base + off, len) != 0 && errno != EOPNOTSUPP)
+        return Sys::fail(d::err(errno));
+      got = len;
+      memcpy(fs + 24, &got, 8);
+      return Sys::ok();
+    }
+    case 76: {  // F_SINGLE_WRITER: a hint, taken on a file of the file system
+      struct stat st;
+      if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
+      if (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) return Sys::fail(d::EBADF_);
       return Sys::ok();
     }
     case 48:   // F_NOCACHE
@@ -1667,6 +1715,28 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         }
         case 0x4004667fu:  // FIONREAD
           return host(ioctl(static_cast<int>(a[0]), 0x541B, gp<void>(a[2])));
+        case 0x4004667au: {  // FIODTYPE: d_type of a device (sys/conf.h: D_TAPE 1, D_DISK 2, D_TTY 3)
+          // As XNU answers: a disk, and the memory devices that act as one (null, zero, full)
+          // D_DISK; a terminal D_TTY; another character device 0; a socket EOPNOTSUPP;
+          // anything that is no device ENOTTY.
+          int fd = static_cast<int>(a[0]);
+          struct stat st;
+          if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
+          int32_t type;
+          if (S_ISSOCK(st.st_mode)) return Sys::fail(d::EOPNOTSUPP_);
+          if (struct stat img; fd_is_disk(fd, &img)) type = 2;
+          else if (!S_ISCHR(st.st_mode) && !S_ISBLK(st.st_mode)) return Sys::fail(d::ENOTTY_);
+          else if (S_ISBLK(st.st_mode)) type = 2;
+          else {
+            unsigned ma = major(st.st_rdev), mi = minor(st.st_rdev);
+            if (ma == 1) type = (mi == 3 || mi == 5 || mi == 7) ? 2 : 0;  // null, zero, full
+            else if (ma == 4 || ma == 5 || (ma >= 136 && ma <= 143)) type = 3;  // tty, console, pts
+            else type = 0;
+          }
+          if (!a[2] || !vm::range_in_guest(a[2], 4)) return Sys::fail(d::EFAULT_);
+          memcpy(gp<void>(a[2]), &type, 4);
+          return Sys::ok();
+        }
         case 0x20006601u:  // FIOCLEX
           return host(fcntl(static_cast<int>(a[0]), F_SETFD, FD_CLOEXEC));
         case 0x20006602u:  // FIONCLEX
@@ -1830,7 +1900,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_geteuid: return Sys::ok(proc::cred().euid);
     case B_getgid: return Sys::ok(proc::cred().rgid);
     case B_getegid: return Sys::ok(proc::cred().egid);
-    case B_issetugid: return Sys::ok(0);
+    case B_issetugid: return Sys::ok(proc::issetugid() ? 1 : 0);
     case B_thread_selfid: return Sys::ok(static_cast<uint64_t>(gettid()));
     case B_getentropy: return getrandom(gp<void>(a[0]), a[1], 0) < 0 ? Sys::fail(d::EIO_) : Sys::ok();
     case B_getitimer:
@@ -1925,6 +1995,19 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       int err = guest_sigprocmask(c.th, static_cast<int>(a[0]), a[1], a[2]);
       return err ? Sys::fail(err) : Sys::ok();
     }
+    case B_quotactl: {
+      // (path, cmd, id, addr): no volume here keeps quotas (APFS has none): ENOTSUP once the
+      // path is found.
+      if (!a[0]) return Sys::fail(d::EFAULT_);
+      char host_path[path::kMax], guest_path[path::kMax];
+      if (int e = path::resolve(gp<char>(a[0]), true, host_path, guest_path)) return Sys::fail(e);
+      struct stat st;
+      if (stat(host_path, &st) != 0) return Sys::fail(d::err(errno));
+      return Sys::fail(d::ENOTSUP_);
+    }
+    case B___disable_threadsignal:
+      guest_disable_threadsignal(c.th);
+      return Sys::ok();
     case B_sigaltstack: {
       int err = guest_sigaltstack(c.th, a[0], a[1]);
       return err ? Sys::fail(err) : Sys::ok();
@@ -2097,6 +2180,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       threads::g_reg.pthread_size = a[2];
       if (a[3] && a[4] >= 56) {
         uint8_t* data = gp<uint8_t>(a[3]);
+        memcpy(&threads::g_reg.dispatch_queue_offset, data + 8, 8);
         memcpy(&threads::g_reg.tsd_offset, data + 24, 4);
         memcpy(&threads::g_reg.mach_thread_self_offset, data + 32, 4);
         // main_qos: the main thread's QoS as a pthread priority. A thread without one is

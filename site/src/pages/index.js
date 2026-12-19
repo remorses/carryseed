@@ -81,6 +81,10 @@ const features = [
     title: 'A place to develop tweaks',
     text: 'New in 0.9: build a tweak on the Mac and one command puts it into iOS, restarts SpringBoard and tells you seven seconds later whether it loaded. A tweak that crashes SpringBoard is taken out again, and carryseed log reads what SpringBoard and apps print. By hand or by your agent: with the mtweak skill from Modern Tweaks (mtweak.dev), you open an app’s page and say what should change.',
   },
+  {
+    title: 'Developer tools on the device',
+    text: 'New in 0.10: the open-source IDE Apelin builds a tweak inside iOS, and a terminal, a process viewer and a file manager install from Irisin. carryseed forward joins a port of the Mac to one in the device, so ssh and scp reach it, and carryseed crash says why a process died.',
+  },
 ];
 
 const compare = [
@@ -100,8 +104,8 @@ const roadmap = [
   ['0.6', 'Hardware and system interfaces: turn the phone to landscape, background apps closed when memory runs low, the network calls apps still missed, several iPhones side by side (0.6.3), an Apple Watch (0.6.4), the iPhone Duo, folded (0.6.6) and an iPad (0.6.7), with a faster boot and 120 Hz, a home window that lists them all (0.6.8), fixes from upstream iDroid (0.6.9), and a model list with the iPhone 14 Plus, iPhone 18 Pro and Pro Max (0.6.10), and an iPad Air (0.6.11).'],
   ['0.7', 'An AI that works your iPhone for you: through a local MCP server, off until you turn it on, an agent such as Claude Code sees a device’s screen, reads its text, and taps, swipes, types and opens apps.'],
   ['0.8', 'Visible and safe: the device’s window shows what the AI does and has a Stop button, Carryseed asks you before the AI pays, sends or deletes, you can keep apps from it, and it types in any language.'],
-  ['0.9', 'A place to develop tweaks (current), without a jailbroken phone: build one on the Mac, one command puts it into a device and says whether SpringBoard loaded it, a crashing tweak is taken out again, and the logs come to the Mac; on an iPhone Duo first. Next: crashes with symbols, tools to read the system’s code, a debugger.', true],
-  ['0.10', 'Developer tools on the device itself: the open-source package manager, on-device IDE, terminal, process and file viewers that tweak developers use, checked in Carryseed, and a way from the Mac to a port in the device. 0.10.0: Irisin is the package manager for new setups; packages’ daemons load at start, their launchctl is real, and their apps run in place.'],
+  ['0.9', 'A place to develop tweaks, without a jailbroken phone: build one on the Mac, one command puts it into a device and says whether SpringBoard loaded it, a crashing tweak is taken out again, and the logs and crash reports come to the Mac; on an iPhone Duo first.'],
+  ['0.10', 'Developer tools on the device itself (current): Irisin is the package manager for new setups, the on-device IDE Apelin builds a tweak, a terminal, a process viewer and a file manager work, carryseed forward joins a port of the Mac to one in the device, and ssh reaches the OpenSSH package’s server (0.10.10).', true],
   ['0.11', 'Talk to it with the Mac’s own speech recognition, and a built-in assistant with your own API key.'],
   ['1.0', 'Stable: updates itself, iOS snapshots to go back to, and the fixable known issues fixed.'],
 ];

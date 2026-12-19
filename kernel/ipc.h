@@ -54,6 +54,13 @@ inline constexpr int kExcTypes = 14;
 int exception_set(int task, uint32_t mask, uint32_t name, uint32_t behavior, uint32_t flavor);
 int exception_get(int task, int type, uint32_t* name, uint32_t* behavior, uint32_t* flavor,
                   uint32_t* port_id = nullptr);
+// A send right the kernel keeps for a name of the caller's (a thread's exception port): the
+// port's id, 0 for no name, with *kr set where the name has no right. right_name gives a new
+// send right of the caller's for a kept one (no name once the port is gone); right_drop lets
+// it go.
+uint32_t right_keep(uint32_t name, int* kr);
+uint32_t right_name(uint32_t id);
+void right_drop(uint32_t id);
 int registered_get(int task, int which, uint32_t* name);
 int registered_set(int task, int which, uint32_t name);
 

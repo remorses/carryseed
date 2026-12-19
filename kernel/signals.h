@@ -3,6 +3,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <poll.h>
 #include <pthread.h>
 #include <ucontext.h>
 
@@ -59,6 +60,14 @@ struct ThreadHost {
   // The thread waits for the answer to its exception message: its registers (in_call) are
   // its state, readable and settable as a suspended thread's are.
   int32_t exc_wait;
+  // thread_set_exception_ports: per exception type, the port (its id, a send right), the
+  // behavior and the flavor. Asked before the task's.
+  struct { uint32_t port, behavior, flavor; } exc[14];
+  // pthread_setname_np's name (proc_info PROC_SELFSET_THREADNAME), for thread_info.
+  char name[64];
+  // __disable_threadsignal (pthread_exit): no signal is delivered to this thread any more,
+  // whatever the mask it reports.
+  uint8_t no_signals;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -91,6 +100,15 @@ struct LiveThread {
 // task_threads. The caller makes the send rights from the keys; a thread that ended since is
 // then simply not found by thread_info and the like.
 uint32_t live_threads(LiveThread* out, uint32_t max);
+// The name ikernel's own host threads go by (create_host_thread), which thread_list leaves out.
+inline constexpr char kHostThreadName[] = "ikernel";
+// proc_info's threads of a process (PROC_PIDLISTTHREADS, PROC_PIDLISTTHREADIDS): host_pid 0 for
+// this one, whose threads' handles are their thread pointers; another's handle is its id. Up to
+// `max` in `out`; returns how many there are.
+uint32_t thread_list(int host_pid, uint64_t* out, uint32_t max, bool ids);
+// One of them's struct proc_threadinfo (112 bytes) by handle or id; `program` is the process's
+// program name, which its main thread's host name carries. False if there is none.
+bool thread_list_info(int host_pid, const char* program, uint64_t key, bool by_id, uint8_t* out);
 // The calling thread is about to end (pthread_exit follows): its block may be reused once
 // it is gone.
 void thread_retire();
@@ -114,7 +132,20 @@ int thread_resume_port(uint32_t port);
 // ARM_THREAD_STATE64 (flavor 6, 68 words) or ARM_THREAD_STATE (1, unified: 70 words) into
 // `out` (room for `*count` words); `*count` becomes the words written.
 int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);
+// Mach thread_info of a thread of this process named by its thread port: THREAD_BASIC_INFO,
+// THREAD_IDENTIFIER_INFO and THREAD_EXTENDED_INFO, as XNU fills them, into `out` (room for
+// `*count` words); `*count` becomes the words written. KERN_* results.
+int thread_info_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);
+// __disable_threadsignal: the calling thread takes no signal from now on (it is ending); one
+// sent to the process goes to another thread. The mask it reports does not change.
+void guest_disable_threadsignal(ThreadHost* th);
+// The calling thread's name (pthread_setname_np), at most 63 bytes kept.
+void thread_set_name(const char* name, size_t len);
 int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, uint32_t count);
+// A thread's own exception handlers, as ipc::exception_set and exception_get are the task's.
+int thread_exception_set(uint32_t port, uint32_t mask, uint32_t name, uint32_t behavior, uint32_t flavor);
+int thread_exception_get(uint32_t port, int type, uint32_t* name, uint32_t* behavior, uint32_t* flavor,
+                         uint32_t* port_id);
 // Where another thread of the process stands in guest code, for a crash report.
 struct ReportThread {
   uint64_t id, pc, lr, fp, sp;
@@ -131,6 +162,8 @@ void stop_if_suspended(ThreadHost* th, ucontext_t* uc);
 int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr);
 int guest_sigprocmask(ThreadHost* th, int how, uint64_t set_addr, uint64_t oset_addr);
 int guest_sigsuspend(ThreadHost* th, uint32_t dmask);
+uint32_t guest_sigpending(ThreadHost* th);
+int guest_pselect_wait(ThreadHost* th, uint32_t dmask, struct pollfd* fds, nfds_t nfds, int timeout_ms, int* err);
 int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr);
 bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int infostyle, int* err_out);
 bool guest_signal_is_caught(int dsig);
@@ -154,7 +187,9 @@ std::atomic<uint32_t>* guest_signal_posts_word();  // bumped (and futex-woken) a
 
 // pthread_create for every thread of the kernel's: it starts with kDumpSignal blocked (a
 // thread that will run guest code takes it in thread_prepare).
-int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg);
+// `own`: one of ikernel's own threads, named kHostThreadName; a guest thread's is false.
+int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg,
+                       bool own = true);
 
 // Installs the signal handlers (process-wide) and the seccomp filter that traps every
 // `svc` issued from the guest range (inherited by new threads and forks).

@@ -35,7 +35,7 @@
 // so is path resolution (kernel/path.cpp), which finds the registry.
 namespace idroid {
 
-int create_host_thread(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*) { return 0; }
+int create_host_thread(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*, bool) { return 0; }
 
 namespace vm {
 int map_anon(uint64_t*, uint64_t, uint64_t, uint32_t, int) { return 1; }

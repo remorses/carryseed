@@ -99,6 +99,7 @@ void set_shm_parent(const char* dir) {
 
 const char* shm_dir() { return g_shm; }
 const char* cwd() { return t_cwd.empty() ? g_cwd : t_cwd.c_str(); }
+const char* process_cwd() { return g_cwd; }
 
 int chdir(const char* guest, bool thread) {
   char host[kMax], resolved[kMax];
@@ -106,8 +107,15 @@ int chdir(const char* guest, bool thread) {
   struct stat st;
   if (stat(host, &st) != 0) return darwin::err(errno);
   if (!S_ISDIR(st.st_mode)) return darwin::ENOTDIR_;
-  if (thread) t_cwd = resolved;
-  else strcpy(g_cwd, resolved);
+  if (thread) {
+    t_cwd = resolved;
+  } else {
+    strcpy(g_cwd, resolved);
+    // The host process goes there too: another process reads this one's working directory
+    // from /proc (proc_pidinfo PROC_PIDVNODEPATHINFO). Nothing here resolves a host path
+    // against it.
+    if (::chdir(host) != 0) {}
+  }
   return 0;
 }
 

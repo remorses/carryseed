@@ -1,0 +1,10 @@
+pending SIGCHLD, a mask without it: r=-1 errno=4 caught 1
+in the handler, SIGCHLD: blocked
+after pselect, SIGCHLD: blocked
+SIGCHLD during the wait: r=-1 errno=4 caught 1
+after that pselect, SIGCHLD: blocked
+pending SIGCHLD, a mask with it, data ready: r=1 errno=0 readable 1 caught 0
+still pending: 1
+caught once unblocked: 1
+no mask, nothing ready: r=0 errno=0
+end: reached

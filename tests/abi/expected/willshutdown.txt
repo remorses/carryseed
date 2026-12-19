@@ -1,0 +1,5 @@
+by name: r=0 errno=0 len 4 value 0
+name to number: r=0 errno=0
+by number: r=0 errno=0 len 4 value 0
+size only: r=0 len 4
+end: reached

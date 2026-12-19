@@ -1,0 +1,14 @@
+1 MB past the end: r=0 errno=0 allocated all of it, size 0
+1 MB, contiguous: r=0 errno=0 allocated all of it, size 0
+after a write: r=0 errno=0 allocated all of it, size 3
+by volume position: r=-1 errno=22 allocated none, size 3
+posmode 1: r=-1 errno=22 allocated none, size 3
+posmode 0: r=-1 errno=22 allocated none, size 3
+length 0: r=0 errno=0 allocated none, size 3
+length -1: r=-1 errno=22 allocated none, size 3
+read only: r=-1 errno=9 allocated none, size 3
+a pipe: r=-1 errno=9 allocated none, size 0
+single writer on: r=0 errno=0
+single writer off: r=0 errno=0
+single writer, a pipe: r=-1 errno=9
+end: reached

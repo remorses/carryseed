@@ -18,8 +18,10 @@ can be tried on both of its screens and with the hinge at any angle, which no ph
 desk does on command.
 
 This is the first stage of [the plan](https://github.com/everettjf/carryseed/blob/main/PLAN-0.9.md)
-for Carryseed as a tweak development platform. Crash reports with symbols, tools for reading
-the system's own code, and a debugger are the stages after it.
+for Carryseed as a tweak development platform. Crash reports came in 0.9.11
+([below](#reading-a-crash-report)) and an IDE on the device in 0.10.1
+([below](#on-the-device-apelin)); tools for reading the system's own code are in
+[mtweak](https://mtweak.dev/docs/agent/), and a debugger is not there yet.
 
 ## Set up, once
 
@@ -163,8 +165,8 @@ Since 0.10.7 a program's own Mach exception handler gets its faults: a port set 
 `task_set_exception_ports` is sent the exception message (bad access, bad instruction,
 breakpoint), and a handler that answers with success lets the thread go on, with the thread
 state it gives. That is what a tweak's hooks that work through breakpoints need, and an app's
-own crash reporter. A thread's own handlers (`thread_set_exception_ports`) are accepted and
-not sent to; there is still no debugger.
+own crash reporter. Since 0.10.9 a thread's own handlers (`thread_set_exception_ports`) are
+asked first, then the task's. There is still no debugger.
 
 ## With Theos
 

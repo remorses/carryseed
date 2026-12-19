@@ -1,0 +1,5 @@
+disable: r=0 errno=0
+mask it reports after: SIGUSR1 not blocked
+while the main thread blocks it: pending
+once the main thread takes it: the main thread
+end: reached

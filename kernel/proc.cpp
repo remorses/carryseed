@@ -118,6 +118,9 @@ struct Proc {
   uint64_t udp_rx_bytes, udp_tx_bytes, udp_rx_packets, udp_tx_packets;
   bool jetsam_set;                // runningboardd gave it a jetsam priority (band)
   int32_t jetsam_priority;
+  bool sugid;                     // P_SUGID: its image changed its ids (setuid/setgid); issetugid
+  uint64_t dyld_info_addr;        // where dyld keeps its dyld_all_image_infos (TASK_DYLD_INFO)
+  uint32_t dyld_info_size;
 };
 
 struct Table {
@@ -133,6 +136,7 @@ struct Table {
   bool sb_culprit_exact;                   // true if sb_culprit came directly from a crash backtrace
   char sb_culprit[256];                    // culprit tweak .dylib name(s) recorded before safe mode
   char boot_session_uuid[40];              // per-boot kern.bootsessionuuid (uppercase UUID)
+  std::atomic<int32_t> will_shutdown;      // kern.willshutdown, which launchd sets as it shuts down
   Proc procs[kMaxProcs];  // a slot stays taken until the process is reaped
 };
 
@@ -413,6 +417,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   for (int i = 0; i < nenv; ++i) envp[i] = strdup(envp_in[i]);
 
   // Support #! shebang scripts (e.g. dpkg maintainer scripts, /var/jb CLI scripts).
+  bool via_script = false;
   for (int depth = 0; g_sileo_enabled && depth < 4; ++depth) {
     char host_path[path::kMax];
     if (path::resolve(path_buf, true, host_path) != 0) break;
@@ -466,6 +471,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     argv = new_argv;
     argc = new_argc;
     snprintf(path_buf, sizeof path_buf, "%s", resolved_interp);
+    via_script = true;
   }
 
 
@@ -700,6 +706,27 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     on_exit(127 << 8);
     _exit(127);
   }
+  // Set-user-ID and set-group-ID programs, as XNU's exec: the effective ids become the file's
+  // owner and group when its mode has the bit (and it is another's), and the saved ids then
+  // are the effective ones, whether or not they changed. A script's bits are not honored here
+  // (the image is its interpreter's). The owner and mode are the guest's (darwin.h).
+  {
+    Cred& cr = self().cred;
+    bool changed = false;
+    char hp[path::kMax];
+    struct stat st;
+    if (!via_script && path::resolve(path_buf, true, hp) == 0 && stat(hp, &st) == 0) {
+      darwin::apply_guest_mode(st, hp, -1, true);
+      if ((st.st_mode & S_ISUID) && st.st_uid != cr.euid) cr.euid = st.st_uid, changed = true;
+      if ((st.st_mode & S_ISGID) && st.st_gid != cr.egid) cr.egid = st.st_gid, changed = true;
+    }
+    cr.svuid = cr.euid;
+    cr.svgid = cr.egid;
+    self().sugid = changed;
+    self().dyld_info_addr = 0;  // the new image's dyld says where its own is
+    self().dyld_info_size = 0;
+    if (changed) ILOG(kLoad, "exec %s: set-id, euid %u egid %u", path_buf, cr.euid, cr.egid);
+  }
   // The Sandbox policy puts a program into a sandbox as it is entered when its signature
   // names a profile, or when it is an app (those run in containers). "temporary-sandbox"
   // is the profile of daemons that have none of their own yet: it restricts nothing, and
@@ -831,6 +858,10 @@ void on_exit(int status) {
 // (including iDroid's own installer and DNS daemons), active camera capture, and the
 // foreground app are never shed.
 int32_t memorystatus_level() { return g ? g->mem_level.load() : 80; }
+int32_t will_shutdown() { return g ? g->will_shutdown.load() : 0; }
+void set_will_shutdown(int32_t v) {
+  if (g) g->will_shutdown = v;
+}
 
 bool set_jetsam_priority(int32_t pid, int32_t priority) {
   shm::Hold h(g->lock);
@@ -1340,6 +1371,30 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       int type, fd;
       memcpy(&type, act, 4);
       memcpy(&fd, act + 4, 4);
+      if (type == 4) {
+        // FILEPORT_DUP2 (posix_spawn_file_actions_add_fileportdup2_np): the file a fileport
+        // of the caller's stands for becomes descriptor nfd. `fd` is the port's name here.
+        // launchd gives a job started for a connection (inetdCompatibility: sshd) its socket
+        // so, as its standard input and output.
+        int nfd;
+        memcpy(&nfd, act + 8, 4);
+        uint64_t key = 0;
+        int got = ipc::kobject_of(static_cast<uint32_t>(fd), &key) == mig::Kobj::kFileport ? fileport::copy(key) : -1;
+        if (got < 0 || nfd < 0 || nfd >= 1024 || fileport::is_endpoint(nfd) || is_image_fd(nfd)) {
+          ILOG(kMissing, "posix_spawn %s: fileport %#x for descriptor %d: no file", gpath, fd, nfd);
+          if (got >= 0) close(got);
+          continue;
+        }
+        keep[nfd] = true;
+        if (got != nfd) {
+          if (dup2(got, nfd) >= 0) {
+            if (setexec) kevent::socket_gone(nfd);
+            trap::net_fd_closed(nfd);
+          }
+          close(got);
+        }
+        continue;
+      }
       if (type >= 0 && type <= 3 && (fileport::is_endpoint(fd) || is_image_fd(fd))) continue;
       if (type == 2) {
         int nfd;
@@ -1441,6 +1496,9 @@ trap::Sys fork() {
     p.asid = self().asid ? self().asid : 100000;
     p.start_abstime = commpage::absolute_time();
     p.sandboxed = self().sandboxed;
+    p.sugid = self().sugid;
+    p.dyld_info_addr = self().dyld_info_addr;  // the same memory, so the same dyld state
+    p.dyld_info_size = self().dyld_info_size;
     memcpy(p.container, self().container, sizeof p.container);
     p.task = slot;
     snprintf(p.path, sizeof p.path, "%s", self().path);
@@ -1540,6 +1598,19 @@ int assume_identity(uint32_t uid, uint32_t gid) {
 // kept is whether a process has had one applied, which programs ask about themselves
 // (sandbox_check with no operation) and some insist on.
 void set_sandboxed() { self().sandboxed = true; }
+bool issetugid() { return self().sugid; }
+void set_dyld_info(uint64_t addr, uint32_t size) {
+  self().dyld_info_addr = addr;
+  self().dyld_info_size = size;
+}
+bool dyld_info_of_pid(int32_t pid, uint64_t* addr, uint32_t* size) {
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  if (!p || !p->dyld_info_addr) return false;
+  *addr = p->dyld_info_addr;
+  *size = p->dyld_info_size;
+  return true;
+}
 
 bool sandboxed(int32_t pid) {
   shm::Hold h(g->lock);

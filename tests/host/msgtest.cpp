@@ -44,7 +44,7 @@ void logf(const char* fmt, ...) {
 }
 
 // What kernel/ipc.cpp uses from the rest of ikernel; this test links it with shm.cpp only.
-int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg) {
+int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg, bool) {
   return pthread_create(t, attr, fn, arg);
 }
 static std::atomic<uint64_t> g_test_abs_time{0};

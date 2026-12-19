@@ -1117,6 +1117,12 @@ def run_command(argv, user="root", timeout=60, cwd=None, fifo=None, data=None):
         raise ValueError("argv must be a list of strings")
     if not argv[0].startswith("/"):
         raise ValueError("the program needs its full path")
+    # A program of the packages named under /var/jb (the Mac's `exec sh=` asks for
+    # /var/jb/usr/bin/sh) is in roothide's jbroot where the packages are roothide.
+    if argv[0].startswith("/var/jb/"):
+        prefix = _jb_prefix(data)
+        if prefix and prefix != "/var/jb":
+            argv = [prefix + argv[0][len("/var/jb"):]] + argv[1:]
     if user not in ("root", "mobile"):
         raise ValueError('user must be "root" or "mobile"')
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 1 <= timeout <= 1800:

@@ -1,0 +1,8 @@
+by number: r=0 errno=0 len 20
+by number, rates: hz 100 tick 10000 tickadj 0 stathz 100 profhz 100
+by name: r=0 errno=0 len 20 same yes
+size only: r=0 len 20
+too short: r=-1 errno=12 len 0
+a number, too short: r=-1 errno=12 len 0
+a string, too short: r=-1 errno=12 len 0
+end: reached

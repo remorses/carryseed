@@ -6,6 +6,8 @@
 #include <pthread.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/inotify.h>
+#include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -14,6 +16,7 @@
 #include <cerrno>
 #include <new>
 #include <climits>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 
@@ -91,6 +94,14 @@ struct Knote {
   uint32_t activations;       // activate() calls: tells one that came while g_lock was dropped
   uint16_t kq_prev, kq_next;  // 1-based intrusive doubly-linked list on owning Kq (0 = null)
   int16_t timer_pos = -1;     // index in g_timer_knotes (-1 = not listed)
+  // EVFILT_VNODE: the inotify watch of the file (-1: none), the NOTE_* bits not yet
+  // delivered, and the file's size and link count when last seen (what tells a write from
+  // an extension, a truncation, a link and a removal).
+  int v_wd = -1;
+  uint32_t v_pending;
+  int64_t v_size;
+  uint32_t v_nlink;
+  bool v_dir;
 };
 
 struct Kq {
@@ -702,6 +713,121 @@ void* proc_main(void*) {
 
 pthread_t g_signal_thread;
 
+// EVFILT_VNODE, on Linux's inotify: one instance per process, read by a thread of its own
+// (started with the first such knote), one watch per watched file (knotes of the same file
+// share it). Its descriptor stays above the guest's.
+constexpr uint32_t NOTE_DELETE = 0x1, NOTE_WRITE = 0x2, NOTE_EXTEND = 0x4, NOTE_ATTRIB = 0x8,
+                   NOTE_LINK = 0x10, NOTE_RENAME = 0x20;
+int g_inotify = -1;
+pthread_t g_vnode_thread;
+
+// The notes inotify's `mask` means for VNODE knote i, as XNU reports them (tests/abi/vnodenote):
+// a write, extended if the file grew; a file made shorter only "attrib" (XNU's truncation);
+// a link added "link", one removed "delete link" (the last too); a rename. A directory: a
+// name made, removed or renamed in it "write", with "link" for a directory; what happens to
+// the files in it, nothing. Called with g_lock held.
+uint32_t vnode_notes(Knote& k, uint32_t mask, bool about_child) {
+  uint32_t notes = 0;
+  if (k.v_dir) {
+    if (about_child) {
+      if (mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO)) {
+        notes |= NOTE_WRITE;
+        if ((mask & IN_ISDIR) && (mask & (IN_CREATE | IN_DELETE))) notes |= NOTE_LINK;
+      }
+      return notes;
+    }
+    if (mask & IN_ATTRIB) notes |= NOTE_ATTRIB;
+    if (mask & IN_MOVE_SELF) notes |= NOTE_RENAME;
+    if (mask & IN_DELETE_SELF) notes |= NOTE_DELETE;
+    return notes;
+  }
+  struct stat st;
+  const bool known = fstat(static_cast<int>(k.kev.ident), &st) == 0;
+  if (mask & IN_MODIFY) {
+    if (!known || st.st_size == k.v_size) notes |= NOTE_WRITE;
+    else if (st.st_size > k.v_size) notes |= NOTE_WRITE | NOTE_EXTEND;
+    else notes |= NOTE_ATTRIB;
+  }
+  if (mask & IN_ATTRIB) {
+    if (known && st.st_nlink > k.v_nlink) notes |= NOTE_LINK;
+    else if (known && st.st_nlink < k.v_nlink) notes |= NOTE_DELETE | NOTE_LINK;
+    else if (!(mask & IN_MODIFY)) notes |= NOTE_ATTRIB;
+  }
+  if (mask & IN_MOVE_SELF) notes |= NOTE_RENAME;
+  if ((mask & IN_DELETE_SELF) && !(k.v_pending & NOTE_DELETE)) notes |= NOTE_DELETE;
+  if (known) {
+    k.v_size = st.st_size;
+    k.v_nlink = static_cast<uint32_t>(st.st_nlink);
+  }
+  return notes;
+}
+
+void* vnode_main(void*) {
+  alignas(struct inotify_event) static char buf[64 * 1024];
+  for (;;) {
+    ssize_t n = read(g_inotify, buf, sizeof buf);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return nullptr;
+    KevHold h;
+    for (ssize_t off = 0; off < n;) {
+      auto* e = reinterpret_cast<struct inotify_event*>(buf + off);
+      off += static_cast<ssize_t>(sizeof *e + e->len);
+      for (int i = 0; i < g_knote_end; ++i) {
+        Knote& k = g_knotes[i];
+        if (!k.used || k.dying || k.kev.filter != EVFILT_VNODE) continue;
+        if (e->mask & IN_Q_OVERFLOW) {
+          k.v_pending |= NOTE_WRITE & k.kev.fflags;
+          if (k.v_pending) activate(i);
+          continue;
+        }
+        if (k.v_wd != e->wd) continue;
+        if (e->mask & IN_IGNORED) {  // the file is gone, and its watch with it
+          k.v_wd = -1;
+          continue;
+        }
+        uint32_t notes = vnode_notes(k, e->mask, e->len > 0) & k.kev.fflags;
+        if (!notes) continue;
+        k.v_pending |= notes;
+        activate(i);
+      }
+    }
+  }
+}
+
+// Watches the file of VNODE knote i; 0 or a Darwin errno. Called with g_lock held.
+int vnode_watch(int i) {
+  Knote& k = g_knotes[i];
+  const int fd = static_cast<int>(k.kev.ident);
+  struct stat st;
+  if (fstat(fd, &st) != 0) return d::EBADF_;
+  k.v_size = st.st_size;
+  k.v_nlink = static_cast<uint32_t>(st.st_nlink);
+  k.v_dir = S_ISDIR(st.st_mode);
+  if (g_inotify < 0) {
+    int in = inotify_init1(IN_CLOEXEC);
+    if (in < 0) return 0;  // registered, as before: it then never fires
+    g_inotify = fcntl(in, F_DUPFD_CLOEXEC, 900);
+    close(in);
+    if (g_inotify < 0) return 0;
+    create_host_thread(&g_vnode_thread, nullptr, vnode_main, nullptr);
+  }
+  char link[48];
+  snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+  k.v_wd = inotify_add_watch(g_inotify, link, IN_MODIFY | IN_ATTRIB | IN_MOVE_SELF | IN_DELETE_SELF | IN_CREATE |
+                                                  IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO);
+  return 0;
+}
+
+// Its watch goes when no other knote watches the same file. Called with g_lock held.
+void vnode_unwatch(Knote& k) {
+  if (k.v_wd < 0) return;
+  int wd = k.v_wd;
+  k.v_wd = -1;
+  for (int i = 0; i < g_knote_end; ++i)
+    if (g_knotes[i].used && g_knotes[i].kev.filter == EVFILT_VNODE && g_knotes[i].v_wd == wd) return;
+  inotify_rm_watch(g_inotify, wd);
+}
+
 // EVFILT_SIGNAL: activates the signal knotes whose signal was posted since they last fired.
 void* signal_main(void*) {
   std::atomic<uint32_t>* w = guest_signal_posts_word();
@@ -813,6 +939,7 @@ void drop(int i) {
     ipc::clear_ready_hook(static_cast<uint32_t>(k.kev.ident));
     g_lock.lock();
   }
+  if (k.kev.filter == EVFILT_VNODE) vnode_unwatch(k);
   if (k.in_epoll) {
     k.in_epoll = false;
     update_epoll(static_cast<int>(k.kev.ident));
@@ -920,6 +1047,15 @@ int apply(int kq, const Kev& c) {
         if (exited) {
           k.p_pending = NOTE_EXIT;
           activate(i);
+        }
+        break;
+      }
+      case EVFILT_VNODE: {
+        mark_tracked_fd(static_cast<int>(c.ident));
+        int err = vnode_watch(i);
+        if (err) {
+          detach_knote(i);
+          return err;
         }
         break;
       }
@@ -1103,6 +1239,14 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
         out->flags |= EV_EOF | EV_ONESHOT;
         k.kev.flags |= EV_EOF | EV_ONESHOT;  // gone after this event (XNU)
       }
+      break;
+    }
+    case EVFILT_VNODE: {
+      uint32_t notes = k.v_pending;
+      k.v_pending = 0;
+      k.active = false;
+      if (!notes) return false;
+      out->fflags = notes;
       break;
     }
     case EVFILT_SIGNAL: {
@@ -1650,7 +1794,9 @@ int fd_closed(int fd) {
       continue;
     }
     if (!k.used || k.dying || k.kev.ident != uint64_t(fd)) continue;
-    if (k.kev.filter != EVFILT_READ && k.kev.filter != EVFILT_WRITE && k.kev.filter != EVFILT_SOCK) continue;
+    if (k.kev.filter != EVFILT_READ && k.kev.filter != EVFILT_WRITE && k.kev.filter != EVFILT_SOCK &&
+        k.kev.filter != EVFILT_VNODE)
+      continue;
     if (k.busy) {
       k.enabled = false;
       k.active = false;
@@ -1668,6 +1814,9 @@ int fd_closed(int fd) {
 
 void reset_after_fork() {
   new (&g_lock) Lock();
+  // The parent's inotify is the parent's: this process makes its own when it watches a file.
+  if (g_inotify >= 0) close(g_inotify);
+  g_inotify = -1;
   g_kev_wakes = nullptr;
   g_busy_waiters = 0;
   memset(g_sock_connecting, 0, sizeof g_sock_connecting);
@@ -1745,6 +1894,13 @@ trap::Sys kqueue_create() {
     return trap::Sys::ok(static_cast<uint64_t>(fd));
   }
   return trap::Sys::fail(d::ENOMEM_);
+}
+
+bool is_kqueue_fd(int fd) {
+  KevHold h;
+  for (int i = 0; i < g_kq_end; ++i)
+    if (g_kqs[i].used && g_kqs[i].fd == fd) return true;
+  return false;
 }
 
 // kevent(kq, changelist, nchanges, eventlist, nevents, timeout)

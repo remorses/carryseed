@@ -165,7 +165,11 @@ int main(int argc, char** argv) {
       path::set_jbroot(proc::g_jb);
       proc::g_roothide = sileo_enabled = true;
     }
-    else if (!strcmp(argv[i], "--only") && i + 1 < argc) snprintf(g_log_only, sizeof g_log_only, "%s", argv[++i]);
+    else if (!strcmp(argv[i], "--only") && i + 1 < argc) {
+      // Given again, it adds to the list: the Mac app splits its kernel arguments at commas.
+      size_t have = strlen(g_log_only);
+      snprintf(g_log_only + have, sizeof g_log_only - have, "%s%s", have ? "," : "", argv[++i]);
+    }
     else usage();
   }
   if (!root || i >= argc) usage();

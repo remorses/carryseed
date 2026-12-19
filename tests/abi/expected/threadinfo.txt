@@ -1,0 +1,29 @@
+self basic: kr 0 count 10
+self basic state: running, policy 1, suspended 0, flags 0
+self extended: kr 0 count 28
+self extended state: running, policy 1, name "abi-main"
+self identifier: kr 0 count 6
+self id is pthread_threadid_np's: yes
+self handle is its thread pointer: yes
+self dispatch_qaddr: handle + 160
+self user time after a loop: some
+basic, one short: kr 4
+basic, room for 64: kr 0 count 10
+identifier, one short: kr 4
+extended, one short: kr 4
+flavor 999: kr 4
+waiter basic: kr 0 count 10
+waiter basic state: waiting, policy 1, suspended 0, flags 0x1
+waiter extended: kr 0 count 28
+waiter extended state: waiting, policy 1, name "abi-waiter"
+waiter identifier: kr 0 count 6
+waiter id is pthread_threadid_np's: yes
+waiter handle is its thread pointer: yes
+waiter dispatch_qaddr: handle + 160
+waiter suspend: kr 0
+waiter suspended: suspended 1
+waiter resume: kr 0
+spinner state: running
+spinner suspend: kr 0
+spinner suspended: waiting, suspended 1
+end: reached

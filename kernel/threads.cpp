@@ -4,6 +4,7 @@
 
 #include <linux/futex.h>
 #include <pthread.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -49,6 +50,7 @@ void* host_thread_main(void* arg) {
   Start s = *static_cast<Start*>(arg);
   delete static_cast<Start*>(arg);
   ThreadHost* th = thread_prepare();
+  prctl(PR_SET_NAME, "", 0, 0, 0);  // a guest thread has no name until it gives itself one
   guest_signals_set_mask(th, s.sigmask);
   th->thread_port = s.port;
   ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);
@@ -266,7 +268,7 @@ void start_worker(const Request& rq) {
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   pthread_attr_setstacksize(&attr, 64 * 1024);
   pthread_t t;
-  if (create_host_thread(&t, &attr, host_thread_main, s) != 0) logf("ikernel: workqueue: thread failed");
+  if (create_host_thread(&t, &attr, host_thread_main, s, false) != 0) logf("ikernel: workqueue: thread failed");
   pthread_attr_destroy(&attr);
   ILOG(kTrap, "  workq: new worker port %#x flags %#x", w->port, rq.upcall_flags);
 }
@@ -409,7 +411,7 @@ void spawn(const GuestRegs& r, uint32_t port, bool suspended) {
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   pthread_attr_setstacksize(&attr, 64 * 1024);
   pthread_t t;
-  const int err = create_host_thread(&t, &attr, host_thread_main, s);
+  const int err = create_host_thread(&t, &attr, host_thread_main, s, false);
   pthread_attr_destroy(&attr);
   while (suspended && err == 0 && __atomic_load_n(&ready, __ATOMIC_SEQ_CST) == 0)
     futex(&ready, FUTEX_WAIT_PRIVATE, 0);

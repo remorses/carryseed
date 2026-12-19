@@ -151,6 +151,7 @@ func rhInstallOrRefresh(root, cache string, download bool) error {
 	if rhInstalled(root) {
 		name := rhFind(root)
 		jb := filepath.Join(rhBundleDir(root), name)
+		jbRepairModes(jb, filepath.Join(cache, rhInputs[0].name), rhRel)
 		if err := rhRefresh(root, jb, filepath.Join(rhSharedDir(root), name), name); err != nil {
 			return err
 		}
@@ -363,9 +364,12 @@ func rhRefresh(root, jb, sec, name string) error {
 			return err
 		}
 	}
-	for _, rel := range []string{"lib/apt/sileolists", "lib/apt/sileolists/partial", "tmp"} {
+	for _, rel := range []string{"lib/apt/sileolists", "lib/apt/sileolists/partial"} {
 		os.Chmod(filepath.Join(v, rel), 0o777)
 	}
+	// The packages' tmp is sticky, as /tmp is (rootless's in jbRefresh).
+	os.Chmod(filepath.Join(v, "tmp"), 0o777)
+	jbGuestMode(filepath.Join(v, "tmp"), 0o1777, true)
 	if err := jbVirtualPackagesFor(filepath.Join(jb, "Library/dpkg/status"), "iphoneos-arm64e"); err != nil {
 		return err
 	}

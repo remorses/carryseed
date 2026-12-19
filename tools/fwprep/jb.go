@@ -250,6 +250,7 @@ func jbInstallOrRefresh(root, cache string, download bool) error {
 		jbLaunchctl(jb, cache, jbLaunchctlInput, download)
 		return os.Remove(jbPending(root))
 	}
+	jbRepairModes(jb, filepath.Join(cache, jbInputs[0].name), jbRel)
 	if err := jbRefresh(root, jb); err != nil {
 		return err
 	}
@@ -568,8 +569,8 @@ func jbExtract(r io.Reader, jb string, mapName func(string) string, prefix strin
 	tr := tar.NewReader(r)
 	var list []string
 	type dirMode struct {
-		path string
-		mode os.FileMode
+		path  string
+		perms uint32
 	}
 	var dirs []dirMode
 	for {
@@ -586,12 +587,13 @@ func jbExtract(r io.Reader, jb string, mapName func(string) string, prefix strin
 		}
 		dst := filepath.Join(jb, filepath.FromSlash(rel))
 		mode := os.FileMode(h.Mode & 0o777)
+		perms := uint32(h.Mode & 0o7777)
 		switch h.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(dst, 0o755); err != nil {
 				return nil, err
 			}
-			dirs = append(dirs, dirMode{dst, mode | 0o700})
+			dirs = append(dirs, dirMode{dst, perms})
 			list = append(list, prefix+rel)
 			continue
 		case tar.TypeReg, tar.TypeRegA:
@@ -599,6 +601,9 @@ func jbExtract(r io.Reader, jb string, mapName func(string) string, prefix strin
 				return nil, err
 			}
 			if err := jbWriteFrom(dst, tr, mode|0o600); err != nil {
+				return nil, err
+			}
+			if err := jbGuestMode(dst, perms, false); err != nil {
 				return nil, err
 			}
 		case tar.TypeSymlink:
@@ -636,11 +641,73 @@ func jbExtract(r io.Reader, jb string, mapName func(string) string, prefix strin
 		list = append(list, prefix+rel)
 	}
 	for i := len(dirs) - 1; i >= 0; i-- {
-		if err := os.Chmod(dirs[i].path, dirs[i].mode); err != nil {
+		if err := jbGuestMode(dirs[i].path, dirs[i].perms, true); err != nil {
 			return nil, err
 		}
 	}
 	return list, nil
+}
+
+// jbGuestMode gives a file the mode iOS sees, as ikernel's chmod does: the host's keeps the
+// owner's access (the host process is no root), and a mode that differs from it, a setuid
+// program's or a sticky directory's, goes into the xattr ikernel reads.
+func jbGuestMode(p string, perms uint32, dir bool) error {
+	host := perms&0o777 | 0o600
+	if dir {
+		host |= 0o700
+	}
+	if err := os.Chmod(p, os.FileMode(host)); err != nil {
+		return err
+	}
+	if host == perms {
+		jbRemoveModeAttr(p)
+		return nil
+	}
+	return jbSetModeAttr(p, perms)
+}
+
+// jbRepairModes gives files unpacked before fwprep kept setuid, setgid and sticky bits
+// (Carryseed 0.10.10 and earlier) the modes the bootstrap names, once: sudo, su, login and
+// passwd setuid root, tmp sticky. A file whose mode was set since (dpkg, chmod) is left.
+func jbRepairModes(jb, bootstrap string, rel func(string) string) {
+	marker := filepath.Join(jb, ".carryseed-modes")
+	if _, err := os.Lstat(marker); err == nil || !isFile(bootstrap) {
+		return
+	}
+	zr, wait, err := jbZstd(bootstrap)
+	if err != nil {
+		return
+	}
+	tr := tar.NewReader(zr)
+	ok := true
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			ok = err == io.EOF
+			break
+		}
+		r := rel(h.Name)
+		if h.Mode&0o7000 == 0 || r == "" || strings.Contains("/"+r+"/", "/../") {
+			continue
+		}
+		dir := h.Typeflag == tar.TypeDir
+		if !dir && h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA {
+			continue
+		}
+		p := filepath.Join(jb, filepath.FromSlash(r))
+		st, err := os.Lstat(p)
+		if err != nil || st.IsDir() != dir || (!dir && !st.Mode().IsRegular()) || jbHasModeAttr(p) {
+			continue
+		}
+		if err := jbGuestMode(p, uint32(h.Mode&0o7777), dir); err != nil {
+			fmt.Printf("jb: mode of %s: %v\n", r, err)
+		}
+	}
+	zr.Close()
+	if werr := wait(); werr != nil || !ok {
+		return
+	}
+	os.WriteFile(marker, nil, 0o644)
 }
 
 func jbWriteFrom(dst string, r io.Reader, mode os.FileMode) error {
@@ -711,9 +778,10 @@ func jbRefresh(root, jb string) error {
 			return err
 		}
 	}
-	for _, rel := range []string{"var/lib/apt/sileolists", "var/lib/apt/sileolists/partial", "tmp"} {
+	for _, rel := range []string{"var/lib/apt/sileolists", "var/lib/apt/sileolists/partial"} {
 		os.Chmod(filepath.Join(jb, rel), 0o777)
 	}
+	jbGuestMode(filepath.Join(jb, "tmp"), 0o1777, true)
 	marker := filepath.Join(jb, ".installed_dopamine")
 	if _, err := os.Lstat(marker); os.IsNotExist(err) {
 		if err := os.WriteFile(marker, nil, 0o644); err != nil {

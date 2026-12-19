@@ -2,6 +2,8 @@
 
 #include "signals.h"
 #include <climits>
+#include <dirent.h>
+#include <pthread.h>
 
 #include <asm/sigcontext.h>
 #include <cstdint>
@@ -35,6 +37,7 @@
 #include "kevent.h"
 #include "loader.h"
 #include "log.h"
+#include "threads.h"
 #include "memobj.h"
 #include "proc.h"
 #include "trap.h"
@@ -83,7 +86,7 @@ static int deliverable_linux_to_darwin(int lsig) {
 
 static constexpr uint32_t kUncatchableDarwinMask = (1u << (9 - 1)) | (1u << (17 - 1));
 
-int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
+int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg, bool own) {
   sigset_t set, old;
   sigemptyset(&set);
   sigaddset(&set, kDumpSignal);
@@ -95,6 +98,9 @@ int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(v
   pthread_sigmask(SIG_BLOCK, &set, &old);
   int r = pthread_create(t, attr, main, arg);
   pthread_sigmask(SIG_SETMASK, &old, nullptr);
+  // ikernel's own threads go by its name, which another process's thread list leaves out; a
+  // guest thread takes its own (none) in thread_prepare.
+  if (r == 0 && own) pthread_setname_np(*t, kHostThreadName);
   return r;
 }
 
@@ -356,6 +362,7 @@ fpsimd_context* find_fpsimd(mcontext_t& m) {
 }
 
 void sync_host_sigmask(uint32_t dmask) {
+  if (g_tls_th && g_tls_th->no_signals) dmask = ~0u;  // __disable_threadsignal
   sigset_t add{}, del{};
   sigemptyset(&add);
   sigemptyset(&del);
@@ -485,7 +492,7 @@ __attribute__((noinline)) void deliver_pending_guest_signal(ThreadHost* th, ucon
   }
   if (!th) return;
   const bool from_sigsuspend = th->has_sigsuspend_restore != 0;
-  const uint32_t check_mask = from_sigsuspend ? th->sigsuspend_temp_mask : th->guest_sigmask;
+  const uint32_t check_mask = th->no_signals ? ~0u : from_sigsuspend ? th->sigsuspend_temp_mask : th->guest_sigmask;
   const uint32_t restore_mask = from_sigsuspend ? th->sigsuspend_restore_mask : th->guest_sigmask;
   const bool can_restart = th->can_restart != 0;
   th->can_restart = 0;
@@ -683,6 +690,213 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
   return state_from_uc(uc, flavor, out, count) ? 0 : 4;
 }
 
+namespace {
+
+// A host thread's CPU time, user and system, in microseconds: the thread's CPU clock, split as
+// the tick counts of /proc's stat split it. `state` gets
+// stat's state letter.
+void host_thread_times(int tid, uint64_t* user_us, uint64_t* sys_us, char* state, int host_pid = 0) {
+  *user_us = *sys_us = 0;
+  *state = 'S';
+  char path[64], buf[512];
+  if (host_pid > 0)
+    snprintf(path, sizeof path, "/proc/%d/task/%d/stat", host_pid, tid);
+  else
+    snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  ssize_t n = read(fd, buf, sizeof buf - 1);
+  close(fd);
+  if (n <= 0) return;
+  buf[n] = 0;
+  // After the name in parentheses (which can hold spaces): state, then fields 4.. ; utime and
+  // stime are fields 14 and 15.
+  const char* p = strrchr(buf, ')');
+  if (!p || !p[1]) return;
+  p += 2;
+  *state = *p;
+  unsigned long long ut = 0, st = 0;
+  int field = 3;
+  for (const char* q = p; *q && field < 15; ++q) {
+    if (*q != ' ') continue;
+    ++field;
+    if (field == 14) ut = strtoull(q + 1, nullptr, 10);
+    if (field == 15) st = strtoull(q + 1, nullptr, 10);
+  }
+  long hz = sysconf(_SC_CLK_TCK);
+  if (hz <= 0) hz = 100;
+  uint64_t total_us = (ut + st) * 1000000ull / static_cast<uint64_t>(hz);
+  // The thread's CPU clock (Linux's CPUCLOCK_SCHED for a thread id: ((~tid) << 3) | 6) counts
+  // to the nanosecond, where the ticks count by tens of milliseconds.
+  struct timespec ts;
+  const clockid_t clock = static_cast<clockid_t>((~static_cast<unsigned>(tid) << 3) | 6);
+  if (clock_gettime(clock, &ts) == 0) {
+    uint64_t us = static_cast<uint64_t>(ts.tv_sec) * 1000000 + static_cast<uint64_t>(ts.tv_nsec) / 1000;
+    if (us > total_us) total_us = us;
+  }
+  if (ut + st == 0) {
+    *user_us = total_us;
+  } else {
+    *sys_us = total_us * st / (ut + st);
+    *user_us = total_us - *sys_us;
+  }
+}
+
+}  // namespace
+
+void guest_disable_threadsignal(ThreadHost* th) {
+  if (!th) return;
+  th->no_signals = 1;
+  sync_host_sigmask(th->guest_sigmask);
+}
+
+void thread_set_name(const char* name, size_t len) {
+  ThreadHost* th = g_tls_th;
+  if (!th) return;
+  if (len > sizeof th->name - 1) len = sizeof th->name - 1;
+  memset(th->name, 0, sizeof th->name);
+  memcpy(th->name, name, len);
+  // The host thread's name too (15 characters), where another process reads it (thread_list).
+  char host[16] = {};
+  memcpy(host, name, len < 15 ? len : 15);
+  prctl(PR_SET_NAME, host, 0, 0, 0);
+}
+
+namespace {
+
+// struct proc_threadinfo (112 bytes): user and system time in nanoseconds, cpu_usage, policy,
+// run_state, flags, sleep_time, curpri, priority, maxpriority, then the name (64).
+void proc_threadinfo(uint8_t* b, uint64_t user_us, uint64_t sys_us, bool running, const char* name) {
+  memset(b, 0, 112);
+  uint64_t t[2] = {user_us * 1000, sys_us * 1000};
+  memcpy(b, t, sizeof t);
+  // As thread_info's: running or waiting (TH_FLAGS_SWAPPED), a default thread's priorities.
+  int32_t v[8] = {0, 1 /*POLICY_TIMESHARE*/, running ? 1 : 3, running ? 0 : 1, 0, 31, 31, 63};
+  memcpy(b + 16, v, sizeof v);
+  snprintf(reinterpret_cast<char*>(b + 48), 64, "%s", name);
+}
+
+}  // namespace
+
+uint32_t thread_list(int host_pid, uint64_t* out, uint32_t max, bool ids) {
+  uint32_t n = 0;
+  if (host_pid <= 0) {
+    RetiredHold h;
+    for (auto& slot : g_live) {
+      ThreadHost* th = slot.load(std::memory_order_acquire);
+      if (!th || !th->host_tid) continue;
+      if (n < max) out[n] = ids ? static_cast<uint64_t>(th->host_tid) : th->tsd;
+      ++n;
+    }
+    return n;
+  }
+  // Another process's guest threads are its host threads but for ikernel's own, which are
+  // named so (create_host_thread); their handle is their id, as nothing else of them is known.
+  char dir[64], path[96], comm[32];
+  snprintf(dir, sizeof dir, "/proc/%d/task", host_pid);
+  DIR* dp = opendir(dir);
+  if (!dp) return 0;
+  while (dirent* e = readdir(dp)) {
+    char* end = nullptr;
+    long tid = strtol(e->d_name, &end, 10);
+    if (end == e->d_name || *end || tid <= 0) continue;
+    snprintf(path, sizeof path, "%s/%ld/comm", dir, tid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) continue;
+    ssize_t l = read(fd, comm, sizeof comm - 1);
+    close(fd);
+    if (l > 0 && comm[l - 1] == '\n') --l;
+    comm[l > 0 ? l : 0] = 0;
+    if (!strcmp(comm, kHostThreadName)) continue;
+    if (n < max) out[n] = static_cast<uint64_t>(tid);
+    ++n;
+  }
+  closedir(dp);
+  return n;
+}
+
+bool thread_list_info(int host_pid, const char* program, uint64_t key, bool by_id, uint8_t* out) {
+  uint64_t user_us, sys_us;
+  char st;
+  if (host_pid <= 0) {
+    RetiredHold h;
+    for (auto& slot : g_live) {
+      ThreadHost* th = slot.load(std::memory_order_acquire);
+      if (!th || !th->host_tid || (by_id ? static_cast<uint64_t>(th->host_tid) : th->tsd) != key) continue;
+      host_thread_times(th->host_tid, &user_us, &sys_us, &st);
+      proc_threadinfo(out, user_us, sys_us, th == g_tls_th || (st == 'R' && !load(&th->stopped)), th->name);
+      return true;
+    }
+    return false;
+  }
+  if (!key || key > 0x7fffffff) return false;
+  const int tid = static_cast<int>(key);
+  char path[96], comm[32] = {};
+  auto read_comm = [&](int t, char* buf) {
+    snprintf(path, sizeof path, "/proc/%d/task/%d/comm", host_pid, t);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    ssize_t l = read(fd, buf, 31);
+    close(fd);
+    if (l > 0 && buf[l - 1] == '\n') --l;
+    buf[l > 0 ? l : 0] = 0;
+    return true;
+  };
+  if (!read_comm(tid, comm) || !strcmp(comm, kHostThreadName)) return false;
+  // The main thread carries the program's name (proc.cpp, for ps): that is no name of its own.
+  if (tid == host_pid && program && !strncmp(comm, program, 15)) comm[0] = 0;
+  host_thread_times(tid, &user_us, &sys_us, &st, host_pid);
+  proc_threadinfo(out, user_us, sys_us, st == 'R', comm);
+  return true;
+}
+
+int thread_info_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count) {
+  constexpr uint32_t kBasic = 3, kIdentifier = 4, kExtended = 5;
+  const uint32_t need = flavor == kBasic ? 10 : flavor == kIdentifier ? 6 : flavor == kExtended ? 28 : 0;
+  if (!need) return 4;  // KERN_INVALID_ARGUMENT, as XNU for a flavor it does not know
+  if (*count < need) return 4;
+  ThreadHost* th = live_find(port);
+  if (!th) {
+    ILOG(kMissing, "thread_info flavor %u: a thread of another process", flavor);
+    return 4;
+  }
+  memset(out, 0, 4 * need);
+  *count = need;
+  if (flavor == kIdentifier) {
+    // thread_selfid's id; the thread pointer (TPIDRRO_EL0); where libdispatch keeps the
+    // thread's queue, at the offset bsdthread_register gave from that pointer.
+    uint64_t v[3] = {static_cast<uint64_t>(th->host_tid), th->tsd,
+                     th->tsd ? th->tsd + threads::g_reg.dispatch_queue_offset : 0};
+    memcpy(out, v, sizeof v);
+    return 0;
+  }
+  uint64_t user_us, sys_us;
+  char st;
+  host_thread_times(th->host_tid, &user_us, &sys_us, &st);
+  // Running is the caller and a thread on a CPU; any other waits. A suspended thread waits
+  // too (XNU's stands in a wait for its resume). A waiting thread has no kernel stack, which
+  // XNU reports as TH_FLAGS_SWAPPED.
+  bool running = th == g_tls_th || (st == 'R' && !load(&th->stopped));
+  int32_t run_state = running ? 1 : 3;  // TH_STATE_RUNNING, TH_STATE_WAITING
+  int32_t flags = running ? 0 : 1;
+  int32_t policy = 1;  // POLICY_TIMESHARE
+  if (flavor == kBasic) {
+    int32_t v[10] = {static_cast<int32_t>(user_us / 1000000), static_cast<int32_t>(user_us % 1000000),
+                     static_cast<int32_t>(sys_us / 1000000),  static_cast<int32_t>(sys_us % 1000000),
+                     0 /*cpu_usage*/, policy, run_state, flags, load(&th->suspend_count), 0 /*sleep_time*/};
+    memcpy(out, v, sizeof v);
+    return 0;
+  }
+  // THREAD_EXTENDED_INFO: times in nanoseconds, then as the basic record, priorities (a
+  // default thread's: 31, its ceiling 63) and the name.
+  uint64_t t[2] = {user_us * 1000, sys_us * 1000};
+  memcpy(out, t, sizeof t);
+  int32_t v[8] = {0, policy, run_state, flags, 0, 31, 31, 63};
+  memcpy(out + 4, v, sizeof v);
+  memcpy(out + 12, th->name, sizeof th->name);
+  return 0;
+}
+
 int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, uint32_t count) {
   ThreadHost* th = live_find(port);
   if (!th) return 4;
@@ -702,51 +916,10 @@ int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, ui
   return 0;
 }
 
-// A fault of a guest thread as a Mach exception: where the task has a handler for it
-// (task_set_exception_ports), the thread sends the exception message XNU would (exc.defs and
-// mach_exc.defs: exception_raise, _state, _state_identity, by the handler's behavior) and
-// waits for the answer. An answer of success lets the thread go on, with the registers the
-// answer carries where the behavior has them. True then; false where there is no handler or
-// it does not take the exception, which is then the signal it was.
-// Not here: a thread's own handlers and the host's (kept nowhere), the protected behaviors
-// (EXCEPTION_IDENTITY_PROTECTED, EXCEPTION_STATE_IDENTITY_PROTECTED), and exceptions that are
-// not faults (EXC_SOFTWARE, EXC_CRASH, EXC_RESOURCE, EXC_GUARD, EXC_CORPSE_NOTIFY).
-bool exception_deliver(int sig, siginfo_t* si, ucontext_t* uc) {
-  ThreadHost* th = current_thread();
-  if (!th || si->si_code <= 0 || load(&th->exc_wait)) return false;
-  const uint64_t addr = reinterpret_cast<uint64_t>(si->si_addr);
-  int type;
-  int64_t code[2];
-  switch (sig) {
-    case SIGSEGV:  // EXC_BAD_ACCESS: KERN_INVALID_ADDRESS or KERN_PROTECTION_FAILURE, the address
-      type = 1;
-      code[0] = si->si_code == SEGV_ACCERR ? 2 : 1;
-      code[1] = static_cast<int64_t>(addr);
-      break;
-    case SIGBUS:  // EXC_BAD_ACCESS: EXC_ARM_DA_ALIGN, or KERN_MEMORY_ERROR (a page that cannot be read in)
-      type = 1;
-      code[0] = si->si_code == BUS_ADRALN ? 0x101 : 10;
-      code[1] = static_cast<int64_t>(addr);
-      break;
-    case SIGILL: {  // EXC_BAD_INSTRUCTION: EXC_ARM_UNDEFINED, the instruction
-      type = 2;
-      uint32_t insn = 0;
-      trap::copy_in(&insn, uc->uc_mcontext.pc, 4);
-      code[0] = 1;
-      code[1] = insn;
-      break;
-    }
-    case SIGTRAP:  // EXC_BREAKPOINT: EXC_ARM_BREAKPOINT, the pc
-      type = 6;
-      code[0] = 1;
-      code[1] = static_cast<int64_t>(uc->uc_mcontext.pc);
-      break;
-    default:
-      return false;
-  }
-  uint32_t port = 0, behavior = 0, flavor = 0;
-  ipc::exception_get(ipc::current_task(), type, &port, &behavior, &flavor);
-  if (!port) return false;
+// One handler's turn (exception_deliver): the message to `port`, a send right of the caller's
+// that is let go here, and its answer. True where the handler took the exception.
+bool exception_send(ThreadHost* th, ucontext_t* uc, int type, const int64_t* code, uint32_t port,
+                    uint32_t behavior, uint32_t flavor) {
   const bool wide = behavior & 0x80000000u;  // MACH_EXCEPTION_CODES: 64-bit codes
   const uint32_t kind = behavior & 0xff;     // EXCEPTION_DEFAULT 1, _STATE 2, _STATE_IDENTITY 3
   alignas(8) uint8_t buf[1024] = {};
@@ -848,9 +1021,99 @@ bool exception_deliver(int sig, siginfo_t* si, ucontext_t* uc) {
   return true;
 }
 
+// A fault of a guest thread as a Mach exception: where the task has a handler for it
+// (task_set_exception_ports), the thread sends the exception message XNU would (exc.defs and
+// mach_exc.defs: exception_raise, _state, _state_identity, by the handler's behavior) and
+// waits for the answer. An answer of success lets the thread go on, with the registers the
+// answer carries where the behavior has them. True then; false where there is no handler or
+// it does not take the exception, which is then the signal it was.
+// Not here: the host's handlers (kept nowhere), the protected behaviors
+// (EXCEPTION_IDENTITY_PROTECTED, EXCEPTION_STATE_IDENTITY_PROTECTED), and exceptions that are
+// not faults (EXC_SOFTWARE, EXC_CRASH, EXC_RESOURCE, EXC_GUARD, EXC_CORPSE_NOTIFY).
+bool exception_deliver(int sig, siginfo_t* si, ucontext_t* uc) {
+  ThreadHost* th = current_thread();
+  if (!th || si->si_code <= 0 || load(&th->exc_wait)) return false;
+  const uint64_t addr = reinterpret_cast<uint64_t>(si->si_addr);
+  int type;
+  int64_t code[2];
+  switch (sig) {
+    case SIGSEGV:  // EXC_BAD_ACCESS: KERN_INVALID_ADDRESS or KERN_PROTECTION_FAILURE, the address
+      type = 1;
+      code[0] = si->si_code == SEGV_ACCERR ? 2 : 1;
+      code[1] = static_cast<int64_t>(addr);
+      break;
+    case SIGBUS:  // EXC_BAD_ACCESS: EXC_ARM_DA_ALIGN, or KERN_MEMORY_ERROR (a page that cannot be read in)
+      type = 1;
+      code[0] = si->si_code == BUS_ADRALN ? 0x101 : 10;
+      code[1] = static_cast<int64_t>(addr);
+      break;
+    case SIGILL: {  // EXC_BAD_INSTRUCTION: EXC_ARM_UNDEFINED, the instruction
+      type = 2;
+      uint32_t insn = 0;
+      trap::copy_in(&insn, uc->uc_mcontext.pc, 4);
+      code[0] = 1;
+      code[1] = insn;
+      break;
+    }
+    case SIGTRAP:  // EXC_BREAKPOINT: EXC_ARM_BREAKPOINT, the pc
+      type = 6;
+      code[0] = 1;
+      code[1] = static_cast<int64_t>(uc->uc_mcontext.pc);
+      break;
+    default:
+      return false;
+  }
+  // The thread's own handler first, then the task's, as XNU asks them: the next is asked
+  // where one is not there or does not take the exception.
+  for (int level = 0; level < 2; ++level) {
+    uint32_t port = 0, behavior = 0, flavor = 0;
+    if (level == 0) {
+      behavior = th->exc[type].behavior;
+      flavor = th->exc[type].flavor;
+      port = ipc::right_name(th->exc[type].port);
+    } else {
+      ipc::exception_get(ipc::current_task(), type, &port, &behavior, &flavor);
+    }
+    if (port && exception_send(th, uc, type, code, port, behavior, flavor)) return true;
+  }
+  return false;
+}
+
+int thread_exception_set(uint32_t port, uint32_t mask, uint32_t name, uint32_t behavior, uint32_t flavor) {
+  ThreadHost* th = live_find(port);
+  if (!th) return 4;
+  for (int i = 1; i < 14; ++i) {
+    if (!(mask & (1u << i))) continue;
+    int kr = 0;
+    uint32_t id = ipc::right_keep(name, &kr);
+    if (kr) return kr;
+    ipc::right_drop(th->exc[i].port);
+    th->exc[i] = {id, behavior, flavor};
+  }
+  return 0;
+}
+
+int thread_exception_get(uint32_t port, int type, uint32_t* name, uint32_t* behavior, uint32_t* flavor,
+                         uint32_t* port_id) {
+  ThreadHost* th = live_find(port);
+  *name = 0;
+  if (!th || type < 1 || type >= 14) return 4;
+  *behavior = th->exc[type].behavior;
+  *flavor = th->exc[type].flavor;
+  *name = ipc::right_name(th->exc[type].port);
+  if (port_id) *port_id = *name ? th->exc[type].port : 0;
+  return 0;
+}
+
 void thread_retire() {
   ThreadHost* th = current_thread();
   if (!th) return;
+  // Its exception handlers go with it (the block is the next new thread's).
+  for (auto& x : th->exc) {
+    ipc::right_drop(x.port);
+    x = {};
+  }
+  th->exc_wait = 0;
   dump_signal_mask(SIG_BLOCK);
   live_remove(th);
   RetiredHold h;
@@ -875,6 +1138,9 @@ void threads_retired_reset() {
   // The threads of the parent but this one are not here.
   for (auto& slot : g_live)
     if (slot.load() != g_tls_th) slot.store(nullptr);
+  // The child's one thread is a new thread: it has none of the handlers of the thread that
+  // forked (whose rights are the parent's to let go).
+  if (g_tls_th) memset(g_tls_th->exc, 0, sizeof g_tls_th->exc);
 }
 
 bool thread_registered(const ThreadHost* th) { return live_has(th); }
@@ -940,6 +1206,8 @@ ThreadHost* thread_prepare() {
   th->altstack_flags = kDarwinSsDisable;
   th->can_restart = 0;
   th->thread_port_key = 0;
+  memset(th->name, 0, sizeof th->name);
+  th->no_signals = 0;
   g_tls_th = th;
   live_add(th);
   stack_t ss{};
@@ -1808,6 +2076,82 @@ int guest_sigsuspend(ThreadHost* th, uint32_t dmask) {
       return d::EINTR_;
     }
     ::sigsuspend(&lmask);
+  }
+}
+
+// sigpending: what waits for the thread's mask, the guest's queue and what the host holds
+// back for it (a blocked signal stays pending in the host thread, as its mask is the guest's).
+uint32_t guest_sigpending(ThreadHost* th) {
+  sigset_t host{};
+  sigemptyset(&host);
+  ::sigpending(&host);
+  uint32_t pend = __atomic_load_n(&g_pending_guest_sigs, __ATOMIC_ACQUIRE);
+  if (th) pend |= __atomic_load_n(&th->pending_sigs, __ATOMIC_ACQUIRE);
+  for (int dsig : kDeliverableDarwinSigs) {
+    int lsig = proc::darwin_signal_to_linux(dsig);
+    if (lsig > 0 && sigismember(&host, lsig) == 1) pend |= 1u << (dsig - 1);
+  }
+  return pend;
+}
+
+// pselect's wait: poll with the guest's mask replaced by dmask for the wait, as
+// guest_sigsuspend has it. A signal dmask lets through (pending before the wait or arriving
+// during it) ends the wait with EINTR and runs under dmask, after which the thread's own mask
+// is back (as XNU's pselect). Returns poll's count, or -1 with *err set.
+int guest_pselect_wait(ThreadHost* th, uint32_t dmask, struct pollfd* fds, nfds_t nfds, int timeout_ms, int* err) {
+  dmask &= ~kUncatchableDarwinMask;
+  const uint32_t old_dmask = th ? th->guest_sigmask : read_host_sigmask_darwin();
+  sigset_t all_deliv{}, saved_lmask{}, lmask{};
+  sigemptyset(&all_deliv);
+  for (int dsig : kDeliverableDarwinSigs) {
+    int lsig = proc::darwin_signal_to_linux(dsig);
+    if (lsig > 0) sigaddset(&all_deliv, lsig);
+  }
+  pthread_sigmask(SIG_BLOCK, &all_deliv, &saved_lmask);
+  lmask = saved_lmask;
+  apply_darwin_mask_to_sigset(dmask, &lmask);
+  timespec deadline{};
+  if (timeout_ms >= 0) {
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += static_cast<long>(timeout_ms % 1000) * 1000000;
+    if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec += 1; deadline.tv_nsec -= 1000000000; }
+  }
+  for (;;) {
+    if (__atomic_exchange_n(&g_need_reap_children, 0, __ATOMIC_ACQ_REL) ||
+        (g_sigchld_autoreap.load(std::memory_order_acquire) &&
+         !g_sigchld_caught.load(std::memory_order_acquire) && proc::take_child_exited())) {
+      proc::reap_auto_reaped_children();
+    }
+    uint32_t th_pend = th ? __atomic_load_n(&th->pending_sigs, __ATOMIC_ACQUIRE) : 0;
+    uint32_t gl_pend = __atomic_load_n(&g_pending_guest_sigs, __ATOMIC_ACQUIRE);
+    if (((th_pend | gl_pend) & ~dmask) != 0) {
+      if (th && dmask != old_dmask) {
+        th->sigsuspend_restore_mask = old_dmask;
+        th->sigsuspend_temp_mask = dmask;
+        th->has_sigsuspend_restore = 1;
+      }
+      pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
+      *err = d::EINTR_;
+      return -1;
+    }
+    timespec left{}, *wait = nullptr;
+    if (timeout_ms >= 0) {
+      timespec now{};
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      left.tv_sec = deadline.tv_sec - now.tv_sec;
+      left.tv_nsec = deadline.tv_nsec - now.tv_nsec;
+      if (left.tv_nsec < 0) { left.tv_sec -= 1; left.tv_nsec += 1000000000; }
+      if (left.tv_sec < 0) left = timespec{};
+      wait = &left;
+    }
+    int r = ::ppoll(fds, nfds, wait, &lmask);
+    if (r >= 0 || errno != EINTR) {
+      int e = errno;
+      pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
+      if (r < 0) *err = d::err(e);
+      return r;
+    }
   }
 }
 

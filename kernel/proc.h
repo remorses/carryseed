@@ -23,6 +23,11 @@ void* shared_slot(const char* name, size_t size);
 // EVFILT_PROC: a shared word bumped (and futex-woken) on every exec, fork and exit, and a
 // process's counters. False if there is no such process.
 std::atomic<uint32_t>* events_word();
+
+// kern.willshutdown: launchd sets it to 1 when it begins to shut the system down. The same word
+// for every process (the arena).
+int32_t will_shutdown();
+void set_will_shutdown(int32_t v);
 bool event_state(int32_t pid, uint32_t* execs, uint32_t* forks, bool* exited, int32_t* status);
 
 // Replaces this process's guest image with `path` and enters it (dyld). The strings are
@@ -161,6 +166,14 @@ int32_t asid_of_pid(int32_t pid);
 // Whether a sandbox profile has been applied to a process (at spawn, or by itself).
 void set_sandboxed();
 bool sandboxed(int32_t pid);
+// issetugid: whether this process's image changed its ids as it was entered (set-user-ID or
+// set-group-ID), or its parent's had when it forked (P_SUGID).
+bool issetugid();
+// dyld's dyld_all_image_infos: dyld names it (proc_info SET_DYLD_IMAGES) once it runs from the
+// shared cache, and task_info(TASK_DYLD_INFO) reports it, so a debugger or Inspector can walk
+// the process's images. Forgotten at exec until the new dyld names its own.
+void set_dyld_info(uint64_t addr, uint32_t size);
+bool dyld_info_of_pid(int32_t pid, uint64_t* addr, uint32_t* size);
 // Whether the managed opt-in ElleKit tweak injector was applied to this process by ikernel.
 bool tweak_injected(int32_t pid);
 // The sandbox data container path of a process (empty if uncontainerized).

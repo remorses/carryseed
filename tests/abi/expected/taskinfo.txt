@@ -1,0 +1,18 @@
+thread times: kr 0 count 4
+thread times, user, after a loop: grew
+basic 64_2: kr 0 count 10
+basic 64_2 sizes: resident some, virtual at least as much, suspended 0, policy 1
+basic 64_2 times: none
+mach basic: kr 0 count 12
+mach basic sizes: resident some, virtual at least as much, peak at least as much, suspended 0, policy 1
+vm: kr 0 count all of it
+vm page size: the page size
+vm sizes: resident some, virtual at least as much, footprint some, regions some
+vm addresses: a range
+vm after 64 MB: resident grew, footprint grew, internal grew
+vm peak: at least the resident size
+vm, rev1's count: kr 0 count rev1's
+vm, short of rev0: kr 4
+thread times, one short: kr 4
+mach basic, one short: kr 4
+end: reached

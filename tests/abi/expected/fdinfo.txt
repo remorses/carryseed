@@ -1,0 +1,20 @@
+file: vnode
+list size: whole records
+pipe, read end: pipe
+pipe, write end: pipe
+socket: socket
+kqueue: kqueue
+file, once closed: not listed
+no buffer: room for the list: yes
+room for two: r=16
+in order: yes
+self vnodepathinfo: r=2352 errno=0
+self working directory: path the same, inode the same, type 2
+self root directory: all zero
+vnodepathinfo, a byte short: r=0 errno=12
+child's pipe: pipe
+child vnodepathinfo: r=2352 errno=0
+child working directory: path the same, inode the same, type 2
+child root directory: all zero
+child, once reaped: r=0 errno=3
+end: reached

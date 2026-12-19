@@ -1,0 +1,20 @@
+file, nothing done: none
+file, appended to: write extend
+file, written within: write
+file, made shorter: attrib
+file, made longer: extend attrib
+file, mode changed: attrib
+file, written through another descriptor: write extend
+file, linked: link
+file, link removed: delete link
+file, renamed: rename
+file, removed: delete link
+directory, nothing done: none
+directory, a file made in it: write
+directory, its file written: none
+directory, its file renamed: write
+directory, its file removed: write
+directory, a directory made in it: write link
+directory, that directory removed: write link
+directory, mode changed: attrib
+end: reached

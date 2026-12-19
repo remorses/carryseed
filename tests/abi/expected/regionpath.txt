@@ -1,0 +1,12 @@
+file: r=1272 errno=0
+file region: at the mapping yes, size the file's, protection 1, offset 0
+file vnode: path the file's, inode the file's, type 1
+file at a page in: r=1272 offset a page, path the file's
+anonymous: r=1272 covers it yes, protection 3, path none, type 0
+hole: r=1272 the region above yes
+the program: r=1272 path the program's, protection 5
+printf's library: r=1272 path none
+past the end: r=0 errno=22
+a byte short: r=0 errno=12
+child's file: r=1272 at the mapping yes, path the file's
+end: reached
