@@ -83,8 +83,12 @@ private final class ControlLink: @unchecked Sendable {
     struct Frame {
         let id: Int
         let image: CGImage
-        let thumb: [UInt8]  // gray, thumbSide wide, for telling whether a part of the screen changed
-        let thumbHeight: Int
+        let thumb: Thumb
+    }
+    /// Gray, thumbWidth wide, for telling whether a part of the screen changed.
+    struct Thumb {
+        let gray: [UInt8]
+        let height: Int
     }
     static let thumbWidth = 96
 
@@ -101,7 +105,9 @@ private final class ControlLink: @unchecked Sendable {
     private var powered = true
     private var counter = 0
     private var bytes: Data?      // the current frame's pixels, to tell a repeat
-    private var thumbs: [Int: Frame] = [:]
+    // The last 40 frames' thumbs, for `frame=N`: only the current frame keeps its pixels (a
+    // frame's are megabytes, 40 of them were most of the app's memory).
+    private var thumbs: [Int: Thumb] = [:]
 
     init(port: UInt16) {
         self.port = port
@@ -178,17 +184,17 @@ private final class ControlLink: @unchecked Sendable {
         cond.unlock()
         var made: Frame?
         if !same, wanted, let image = Self.image(data, width: width, height: height) {
-            let (thumb, thumbHeight) = Self.thumb(image)
+            let thumb = Self.thumb(image)
             cond.lock()
             counter += 1
-            made = Frame(id: counter, image: image, thumb: thumb, thumbHeight: thumbHeight)
+            made = Frame(id: counter, image: image, thumb: thumb)
             cond.unlock()
         }
         cond.lock()
         if let made {
             frame = made
             bytes = data
-            thumbs[made.id] = made
+            thumbs[made.id] = made.thumb
             thumbs = thumbs.filter { $0.key > made.id - 40 }
         }
         if wanted {
@@ -209,7 +215,7 @@ private final class ControlLink: @unchecked Sendable {
                        shouldInterpolate: true, intent: .defaultIntent)
     }
 
-    private static func thumb(_ image: CGImage) -> ([UInt8], Int) {
+    private static func thumb(_ image: CGImage) -> Thumb {
         let w = thumbWidth, h = max(1, image.height * w / image.width)
         var pixels = [UInt8](repeating: 0, count: w * h)
         pixels.withUnsafeMutableBytes { buffer in
@@ -219,7 +225,7 @@ private final class ControlLink: @unchecked Sendable {
             context.interpolationQuality = .low
             context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
-        return (pixels, h)
+        return Thumb(gray: pixels, height: h)
     }
 
     // With the lock held.
@@ -334,7 +340,7 @@ private final class ControlLink: @unchecked Sendable {
         return (awaitLocked(), still)
     }
 
-    func remembered(_ id: Int) -> Frame? {
+    func remembered(_ id: Int) -> Thumb? {
         cond.lock()
         defer { cond.unlock() }
         return thumbs[id]
@@ -343,15 +349,15 @@ private final class ControlLink: @unchecked Sendable {
 
 /// How far the screen around a point (0...1 of the panel) differs between two frames: the mean
 /// difference of gray levels, 0...255.
-private func difference(_ a: ControlLink.Frame, _ b: ControlLink.Frame, x: Double, y: Double) -> Double {
-    guard a.thumbHeight == b.thumbHeight else { return 255 }
-    let w = ControlLink.thumbWidth, h = a.thumbHeight
+private func difference(_ a: ControlLink.Thumb, _ b: ControlLink.Thumb, x: Double, y: Double) -> Double {
+    guard a.height == b.height else { return 255 }
+    let w = ControlLink.thumbWidth, h = a.height
     let reach = 7  // about 7% of the width each way
     let cx = Int(x * Double(w - 1)), cy = Int(y * Double(h - 1))
     var sum = 0, count = 0
     for py in max(0, cy - reach)...min(h - 1, cy + reach) {
         for px in max(0, cx - reach)...min(w - 1, cx + reach) {
-            sum += abs(Int(a.thumb[py * w + px]) - Int(b.thumb[py * w + px]))
+            sum += abs(Int(a.gray[py * w + px]) - Int(b.gray[py * w + px]))
             count += 1
         }
     }
@@ -360,16 +366,17 @@ private func difference(_ a: ControlLink.Frame, _ b: ControlLink.Frame, x: Doubl
 
 /// Whether two frames differ in more than a detail (a clock's second hand, a blinking cursor):
 /// some cell of the screen, a sixteenth of its width across, differs by a visible amount.
-private func differ(_ a: ControlLink.Frame, _ b: ControlLink.Frame) -> Bool {
-    guard a.id != b.id else { return false }
-    guard a.thumbHeight == b.thumbHeight else { return true }
-    let w = ControlLink.thumbWidth, h = a.thumbHeight, cell = 6
+private func differ(_ first: ControlLink.Frame, _ second: ControlLink.Frame) -> Bool {
+    guard first.id != second.id else { return false }
+    let a = first.thumb, b = second.thumb
+    guard a.height == b.height else { return true }
+    let w = ControlLink.thumbWidth, h = a.height, cell = 6
     for top in stride(from: 0, to: h, by: cell) {
         for left in stride(from: 0, to: w, by: cell) {
             var sum = 0, count = 0
             for y in top..<min(h, top + cell) {
                 for x in left..<min(w, left + cell) {
-                    sum += abs(Int(a.thumb[y * w + x]) - Int(b.thumb[y * w + x]))
+                    sum += abs(Int(a.gray[y * w + x]) - Int(b.gray[y * w + x]))
                     count += 1
                 }
             }
@@ -1434,7 +1441,7 @@ final class ControlService: @unchecked Sendable {
                 guard let old = link.remembered(basis) else {
                     throw ControlError(message: "Frame \(basis) is too old; the screen is now frame \(before.id). Look again with `screen`.")
                 }
-                guard difference(old, before, x: p.x, y: p.y) < 6 else {
+                guard difference(old, before.thumb, x: p.x, y: p.y) < 6 else {
                     throw ControlError(message: "The screen changed there since frame \(basis) (now frame \(before.id)): nothing was done. Look again with `screen`.")
                 }
             }
