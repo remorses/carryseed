@@ -621,6 +621,7 @@ class Host {
         ram_range.physical_address = kSurfaceRamBase;
         ram_range.physical_length = surface_ram_bytes;
         ram_range.host_address = at;
+        ram_host_ = static_cast<uint8_t*>(at);
       }
     }
 #endif
@@ -629,6 +630,7 @@ class Host {
       ram_range.physical_address = kSurfaceRamBase;
       ram_range.physical_length = ram_size_;
       ram_range.host_address = surfaces;
+      ram_host_ = static_cast<uint8_t*>(surfaces);
     }
     RvgGraphicsCallbacks cb = {};
     cb.struct_size = sizeof cb;
@@ -849,6 +851,20 @@ class Host {
         case gpulink::kSurfaceGone:
           rp.result = surface_gone(fd, static_cast<uint32_t>(rq.in[0]));
           break;
+        case gpulink::kSurfaceRamFree: {
+          // Zero and no surface's (ikernel): reusable, its pages leave every process's
+          // footprint and macOS takes them when it needs memory; one taken reads as zero. A
+          // surface that has the part next writes it again as any memory, without asking.
+          const uint64_t length = rq.in[0], at = rq.in[1];
+          rp.result = kIOReturnUnsupported;
+#ifdef __APPLE__
+          if (ram_host_ && at % kPage == 0 && length % kPage == 0 && at <= ram_size_ &&
+              length <= ram_size_ - at)
+            rp.result = madvise(ram_host_ + at, length, MADV_FREE_REUSABLE) == 0 ? kIOReturnSuccess
+                                                                                : kIOReturnBadArgument;
+#endif
+          break;
+        }
         case gpulink::kVtState:
           rp.scalars_out = 1;
           rp.out[0] = (taken_ & RGFX_FEATURE_VT_MESSAGES) ? 1 : 0;
@@ -1680,6 +1696,10 @@ class Host {
       free_.erase(it);
       if (at > lo) free_[lo] = at - lo;
       if (lo + len > at + bytes) free_[at + bytes] = lo + len - (at + bytes);
+#ifdef __APPLE__
+      // Counted as the processes' memory again before anyone writes it (give_block).
+      madvise(const_cast<uint8_t*>(region_) + at, bytes, MADV_FREE_REUSE);
+#endif
       *offset = at;
       return true;
     }
@@ -1695,6 +1715,13 @@ class Host {
     if (tcp() || madvise(at, bytes, MADV_REMOVE) != 0)
 #endif
       memset(at, 0, bytes);
+#ifdef __APPLE__
+    // The region is guest RAM shared with the VM: its pages stay the object's, used or not,
+    // until the device stops. Reusable, they leave every process's footprint now, and macOS
+    // takes them when it needs memory (a page taken reads as zero again, as a free block must).
+    // MADV_FREE does nothing to a shared object's pages; FREE_REUSABLE does.
+    madvise(at, bytes, MADV_FREE_REUSABLE);
+#endif
     auto next = free_.lower_bound(offset);
     if (next != free_.end() && next->first == offset + bytes) {
       bytes += next->second;
@@ -3753,6 +3780,7 @@ class Host {
   uint64_t region_phys_ = 0;
   RvgGraphicsDevice* device_ = nullptr;
   volatile uint8_t* region_ = nullptr;
+  uint8_t* ram_host_ = nullptr;  // the surface RAM, here
   uint64_t size_ = 0;
   int region_fd_ = -1;
   uint64_t features_ = 0, taken_ = 0;

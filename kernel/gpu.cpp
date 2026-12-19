@@ -1095,6 +1095,8 @@ void event_signal_any(uint64_t name, uint64_t value) { any_call(gpulink::kEventS
 
 bool surface_gone(uint32_t id) { return any_call(gpulink::kSurfaceGone, {id}) == 0; }
 
+void surface_ram_free(uint64_t at, uint64_t length) { any_call(gpulink::kSurfaceRamFree, {length, at}); }
+
 // ---- VideoToolbox's paravirtual messages (kernel/vt.cpp) ---------------------------------------
 
 bool vt_offered() {
