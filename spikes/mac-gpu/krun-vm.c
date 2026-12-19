@@ -41,7 +41,9 @@ extern char** environ;
 #define SHARED_MIB 3072ull
 // The guest's DAMON_RECLAIM (vm/kernel.config) pages out what was not touched for 30 seconds,
 // whatever the free memory (watermarks off), so a page read once at boot or by an app long
-// closed does not stay with the Mac: free page reporting gives the freed pages back.
+// closed does not stay with the Mac: free page reporting gives the freed pages back. It watches
+// RAM below the shared object only: the GPU's huge pages are never touched by the CPU, so they
+// look coldest, and trying to page them out took its whole time budget.
 #define DAMON_RECLAIM                                                                    \
   "damon_reclaim.min_age=30000000 damon_reclaim.wmarks_high=1000 damon_reclaim.wmarks_mid=999 " \
   "damon_reclaim.wmarks_low=0 damon_reclaim.enabled=Y"
@@ -276,8 +278,10 @@ int main(int argc, char** argv) {
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
-                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed " DAMON_RECLAIM " carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s",
-                    refresh,
+                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed " DAMON_RECLAIM
+                    " damon_reclaim.monitor_region_start=0x%llx damon_reclaim.monitor_region_end=%s"
+                    " carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s",
+                    RAM_BASE, ram_base, refresh,
                     extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "",
                     packages && *packages ? " carryseed.packages=" : "", packages && *packages ? packages : "",
                     device && *device ? " carryseed.device=" : "", device && *device ? device : "",
