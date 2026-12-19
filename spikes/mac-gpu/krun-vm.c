@@ -38,6 +38,8 @@ extern char** environ;
 // down), below the GiB that holds its own early allocations: 0x240000000 and 0x280000000 with
 // 10 GiB, so the object goes 3 GiB below RAM's end. gpu-host refuses a page outside the object,
 // so a kernel that put them elsewhere would boot without a GPU and stop (docker/entrypoint.sh).
+// cma=0: the kernel's 32 MiB DMA area goes below 4 GiB, which with a small RAM is one of
+// those GiBs, and the second huge page then found no room (the surfaces were copied instead).
 #define SHARED_MIB 2048ull
 #define SHARED_BELOW_END_MIB 3072ull
 // The guest's DAMON_RECLAIM (vm/kernel.config) pages out what was not touched for 30 seconds,
@@ -280,7 +282,7 @@ int main(int argc, char** argv) {
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
-                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed " DAMON_RECLAIM
+                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed cma=0 " DAMON_RECLAIM
                     " damon_reclaim.monitor_region_start=0x%llx damon_reclaim.monitor_region_end=%s"
                     " carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s",
                     RAM_BASE, ram_base, refresh,
