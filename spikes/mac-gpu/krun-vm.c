@@ -35,13 +35,16 @@ extern char** environ;
 
 #define RAM_BASE 0x80000000ull  // libkrun's aarch64 RAM, without firmware
 // The guest's kernel takes its two 1 GiB huge pages from the top of RAM (memblock allocates top
-// down), below the GiB that holds its own early allocations: 0x240000000 and 0x280000000 with
-// 10 GiB, so the object goes 3 GiB below RAM's end. gpu-host refuses a page outside the object,
-// so a kernel that put them elsewhere would boot without a GPU and stop (docker/entrypoint.sh).
+// down), the highest two whole GiBs below its own early allocations (memory map, page tables:
+// about 18 MiB a GiB of RAM, 32 counted): 0x240000000 and 0x280000000 with 10 GiB.
+// shared_object_at() puts the object there. gpu-host refuses a page outside the object, so a
+// kernel that put them elsewhere would boot without a GPU and stop (docker/entrypoint.sh). The
+// first GiB of RAM holds the kernel, so RAM starts at 3.25 GiB: that GiB, the two huge pages and
+// 256 MiB on top (iOS then has 1.25 GiB).
 // cma=0: the kernel's 32 MiB DMA area goes below 4 GiB, which with a small RAM is one of
 // those GiBs, and the second huge page then found no room (the surfaces were copied instead).
 #define SHARED_MIB 2048ull
-#define SHARED_BELOW_END_MIB 3072ull
+#define GIB (1ull << 30)
 // The guest's DAMON_RECLAIM (vm/kernel.config) pages out what was not touched for 30 seconds,
 // whatever the free memory (watermarks off), so a page read once at boot or by an app long
 // closed does not stay with the Mac: free page reporting gives the freed pages back. It watches
@@ -50,6 +53,15 @@ extern char** environ;
 #define DAMON_RECLAIM                                                                    \
   "damon_reclaim.min_age=30000000 damon_reclaim.wmarks_high=1000 damon_reclaim.wmarks_mid=999 " \
   "damon_reclaim.wmarks_low=0 damon_reclaim.enabled=Y"
+// Where the shared object goes in a RAM of ram_mib (see SHARED_MIB).
+static uint64_t shared_object_at(uint64_t ram_mib) {
+  const uint64_t end = RAM_BASE + (ram_mib << 20);
+  const uint64_t early = (ram_mib / 1024 * 32 > 256 ? ram_mib / 1024 * 32 : 256) << 20;
+  uint64_t top = end & ~(GIB - 1);
+  if (end - top < early) top -= GIB;
+  return top - (SHARED_MIB << 20);
+}
+
 // 27048: the port for forwards (vm/vsock-relay's any:27048; the app's `forward`).
 static const uint32_t ports[] = {27042, 27043, 27044, 27045, 27046, 8080, 27048};
 // CARRYSEED_DEBUG_SHELL=1 (development): a root shell in the VM's Linux on SOCKETS-DIR/27047.sock.
@@ -124,10 +136,11 @@ int main(int argc, char** argv) {
              *data = argv[5], *dir = argv[6];
   const int cpus = atoi(argv[7]);
   const uint64_t ram_mib = strtoull(argv[8], NULL, 10);
-  // 2 GiB of it the GPU's. At most 34 GiB: the kernel's memory map and page tables (about 18 MiB
-  // a GiB of RAM) must fit in the top GiB, or the huge pages land below the shared object.
-  if (cpus < 1 || cpus > 64 || ram_mib < 4096 || ram_mib > 34816 || ram_mib % 1024) {
-    fprintf(stderr, "krun-vm: CPUS 1-64, RAM-MIB whole GiB from 4096 to 34816\n");
+  // 2 GiB of it the GPU's, in 256 MiB steps. At most 34 GiB: above, the kernel's memory map
+  // pushed a huge page below the shared object.
+  if (cpus < 1 || cpus > 64 || ram_mib < 3328 || ram_mib > 34816 || ram_mib % 256 ||
+      shared_object_at(ram_mib) < RAM_BASE + GIB) {
+    fprintf(stderr, "krun-vm: CPUS 1-64, RAM-MIB from 3328 to 34816 in 256 MiB steps\n");
     return 2;
   }
   sockets_dir = dir;
@@ -162,7 +175,7 @@ int main(int argc, char** argv) {
   // gpu-host, over the same memory, before the guest can ask for it: it inherits the object.
   fcntl(ram, F_SETFD, 0);
   char sock[1024], ram_path[32], ram_base[32];
-  const uint64_t shared_at = RAM_BASE + ((ram_mib - SHARED_BELOW_END_MIB) << 20);
+  const uint64_t shared_at = shared_object_at(ram_mib);
   snprintf(ram_base, sizeof ram_base, "0x%llx", shared_at);
   snprintf(sock, sizeof sock, "%s/gpu.sock", dir);
   snprintf(ram_path, sizeof ram_path, "/dev/fd/%d", ram);

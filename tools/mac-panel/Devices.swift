@@ -72,7 +72,7 @@ final class Device {
     var installed: Bool { FileManager.default.fileExists(atPath: disk.path) }
 
     var cpu: Int { setting("vmCPU", GuestVM.defaultCPU, GuestVM.cpuRange) }
-    var memory: Int { (setting("vmMemory", model.defaultMemory, GuestVM.memoryRange) + 1023) / 1024 * 1024 }
+    var memory: Int { (setting("vmMemory", model.defaultMemory, GuestVM.memoryRange) + 255) / 256 * 256 }
 
     static func lock(_ folder: URL) throws -> FileHandle {
         let fd = open(folder.appendingPathComponent("vm.lock").path,

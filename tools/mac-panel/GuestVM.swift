@@ -275,10 +275,10 @@ final class GuestVM: NSObject {
     var active: Bool { gpu != nil || diskWaits > 0 }
     static let mib: UInt64 = 1 << 20
     static let cpuRange = 1...ProcessInfo.processInfo.activeProcessorCount
-    // In GiB steps (start()); the GPU's 2 GiB come on top.
+    // In 256 MiB steps (Device.memory); the GPU's 2 GiB come on top.
     static let memoryRange: ClosedRange<Int> = {
         let total = Int(ProcessInfo.processInfo.physicalMemory / mib)
-        return 2048...min(32768, max(2048, (total - 4096) / 1024 * 1024))  // krun-vm's limit
+        return 1280...min(32768, max(2048, (total - 4096) / 1024 * 1024))  // krun-vm's limits
     }()
     static var defaultCPU: Int { min(max(2, ProcessInfo.processInfo.activeProcessorCount - 2), 8) }
     static var defaultMemory: Int { min(8192, max(4096, Int(ProcessInfo.processInfo.physicalMemory / mib / 2))) }

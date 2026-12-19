@@ -198,7 +198,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         firstStart.alignment = .center
         firstStart.preferredMaxLayoutWidth = 340
 
-        for (stepper, range, step) in [(cpu, GuestVM.cpuRange, 1), (memory, GuestVM.memoryRange, 1024)] {
+        for (stepper, range, step) in [(cpu, GuestVM.cpuRange, 1), (memory, GuestVM.memoryRange, 256)] {
             stepper.minValue = Double(range.lowerBound)
             stepper.maxValue = Double(range.upperBound)
             stepper.increment = Double(step)
