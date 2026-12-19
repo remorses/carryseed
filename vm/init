@@ -164,6 +164,17 @@ case $status in
 *) log "Data disk could not be fully repaired (e2fsck $status)" ;;
 esac
 mount -t ext4 /dev/vdb /data
+# The Mac's shared cache (krun-vm's CARRYSEED_SHARED_CACHE) in place of the data disk's copy:
+# mapped from the Mac's pages (DAX), read-only.
+cache=/data/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld
+if grep -qw 'carryseed\.sharedcache=1' /proc/cmdline && [ -d "$cache" ]; then
+    mkdir -p /run/sharedcache
+    if mount -t virtiofs -o ro,dax=always sharedcache /run/sharedcache && mount --bind /run/sharedcache "$cache"; then
+        log "Shared cache from the Mac"
+    else
+        log "Shared cache from the Mac could not be mounted; using the data disk's"
+    fi
+fi
 # iOS reads its shared cache and frameworks by page faults all over large files. 1 MiB of
 # read-ahead (128 KiB by default) halves the requests that takes, at boot and when apps open.
 echo 1024 > /sys/block/vdb/queue/read_ahead_kb

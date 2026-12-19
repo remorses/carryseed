@@ -280,18 +280,24 @@ int main(int argc, char** argv) {
   const char* hz_env = getenv("CARRYSEED_REFRESH");
   const int hz = hz_env ? atoi(hz_env) : 0;
   if (hz >= 10 && hz <= 240) snprintf(refresh, sizeof refresh, " carryseed.refresh=%d", hz);
+  // CARRYSEED_SHARED_CACHE=DIR: the iOS shared cache (dyld_shared_cache_*, patched by fwprep)
+  // from a folder of the Mac, read-only through virtio-fs with DAX: iOS maps the Mac's own file
+  // pages, which every device shares and macOS can drop, instead of copies in each guest's RAM.
+  // vm/init mounts it over the data disk's com.apple.dyld (carryseed.sharedcache=1).
+  const char* shared_cache = getenv("CARRYSEED_SHARED_CACHE");
+  if (shared_cache && !*shared_cache) shared_cache = NULL;
   const char* shell_env = getenv("CARRYSEED_DEBUG_SHELL");
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
                     "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed cma=0 " DAMON_RECLAIM
                     " damon_reclaim.monitor_region_start=0x%llx damon_reclaim.monitor_region_end=%s"
-                    " carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s",
+                    " carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s%s",
                     RAM_BASE, ram_base, refresh,
                     extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "",
                     packages && *packages ? " carryseed.packages=" : "", packages && *packages ? packages : "",
                     device && *device ? " carryseed.device=" : "", device && *device ? device : "",
-                    debug_shell ? " carryseed.shell=1" : "");
+                    debug_shell ? " carryseed.shell=1" : "", shared_cache ? " carryseed.sharedcache=1" : "");
   if (cl < 0 || (size_t)cl >= sizeof cmdline || (extra && strpbrk(extra, " \t\n"))) {
     fprintf(stderr, "krun-vm: CARRYSEED_KERNEL_ARGS must be short and have no spaces (commas between)\n");
     return 1;
@@ -300,6 +306,9 @@ int main(int argc, char** argv) {
   CALL(krun_disable_implicit_init, ctx);
   CALL(krun_add_disk2, ctx, "root", rootfs, 0 /* KRUN_DISK_FORMAT_RAW */, true);
   CALL(krun_add_disk2, ctx, "data", data, 0, false);
+  // The DAX window is guest address space, not RAM: 2 GiB holds the cache's pages iOS uses (about
+  // 600 MiB measured), and costs the guest 32 MiB of page structures.
+  if (shared_cache) CALL(krun_add_virtiofs3, ctx, "sharedcache", shared_cache, 2ull << 30, true);
   if (net) {
     uint8_t mac[6] = {0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee};
     const uint32_t features = 1u << 0 | 1u << 1 | 1u << 7 | 1u << 10 | 1u << 11 | 1u << 14;  // COMPAT_NET_FEATURES
