@@ -39,6 +39,12 @@ extern char** environ;
 // 10 GiB. gpu-host refuses a page outside the object, so a kernel that put them lower would boot
 // without a GPU and stop (docker/entrypoint.sh).
 #define SHARED_MIB 3072ull
+// The guest's DAMON_RECLAIM (vm/kernel.config) pages out what was not touched for 30 seconds,
+// whatever the free memory (watermarks off), so a page read once at boot or by an app long
+// closed does not stay with the Mac: free page reporting gives the freed pages back.
+#define DAMON_RECLAIM                                                                    \
+  "damon_reclaim.min_age=30000000 damon_reclaim.wmarks_high=1000 damon_reclaim.wmarks_mid=999 " \
+  "damon_reclaim.wmarks_low=0 damon_reclaim.enabled=Y"
 // 27048: the port for forwards (vm/vsock-relay's any:27048; the app's `forward`).
 static const uint32_t ports[] = {27042, 27043, 27044, 27045, 27046, 8080, 27048};
 // CARRYSEED_DEBUG_SHELL=1 (development): a root shell in the VM's Linux on SOCKETS-DIR/27047.sock.
@@ -270,7 +276,7 @@ int main(int argc, char** argv) {
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
-                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s",
+                    "hugepagesz=1G hugepages=2 hugetlb_boot_zeroed " DAMON_RECLAIM " carryseed.gpu=vsock:2:5555%s%s%s%s%s%s%s%s",
                     refresh,
                     extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "",
                     packages && *packages ? " carryseed.packages=" : "", packages && *packages ? packages : "",
