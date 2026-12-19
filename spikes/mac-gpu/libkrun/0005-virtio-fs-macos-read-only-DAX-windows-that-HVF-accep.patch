@@ -1,4 +1,4 @@
-From 84f78bca36f5cf7c232e6dbb45c96cbcf2eafe44 Mon Sep 17 00:00:00 2001
+From 6208eb75caf6bd75eafd8e840424ce57e9d99d4a Mon Sep 17 00:00:00 2001
 From: Tommaso De Rossi <beats.by.morse@gmail.com>
 Date: Sat, 19 Dec 2026 21:45:52 +0100
 Subject: [PATCH] virtio/fs/macos: read-only DAX windows that HVF accepts and
@@ -16,9 +16,10 @@ Signed-off-by: Tommaso De Rossi <beats.by.morse@gmail.com>
  src/devices/src/virtio/gpu/virtio_gpu.rs      |  1 +
  src/hvf/src/lib.rs                            | 22 +++++++++++++++++++
  src/utils/src/worker_message.rs               |  4 +++-
+ src/vmm/src/lib.rs                            |  3 ++-
  src/vmm/src/macos/vstate.rs                   | 10 +++++++--
  src/vmm/src/worker.rs                         |  2 +-
- 6 files changed, 43 insertions(+), 11 deletions(-)
+ 7 files changed, 45 insertions(+), 12 deletions(-)
 
 diff --git a/src/devices/src/virtio/fs/macos/passthrough.rs b/src/devices/src/virtio/fs/macos/passthrough.rs
 index 0588e5d6..9070d69a 100644
@@ -114,6 +115,22 @@ index 6cf574fc..2fb1951b 100644
      #[cfg(target_os = "macos")]
      GpuRemoveMapping(crossbeam_channel::Sender<bool>, u64, u64),
      /// Gives the host pages backing a range of guest RAM back to the system; the range reads
+diff --git a/src/vmm/src/lib.rs b/src/vmm/src/lib.rs
+index c73b9e28..7d3d9e3c 100644
+--- a/src/vmm/src/lib.rs
++++ b/src/vmm/src/lib.rs
+@@ -403,9 +403,10 @@ impl Vmm {
+         host_addr: u64,
+         guest_addr: u64,
+         len: u64,
++        writable: bool,
+     ) {
+         self.vm
+-            .add_mapping(reply_sender, host_addr, guest_addr, len);
++            .add_mapping(reply_sender, host_addr, guest_addr, len, writable);
+     }
+ 
+     #[cfg(target_os = "macos")]
 diff --git a/src/vmm/src/macos/vstate.rs b/src/vmm/src/macos/vstate.rs
 index bcac7ae3..1c1257b9 100644
 --- a/src/vmm/src/macos/vstate.rs
