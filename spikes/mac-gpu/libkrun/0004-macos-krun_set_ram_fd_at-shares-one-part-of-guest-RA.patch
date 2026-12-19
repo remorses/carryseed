@@ -1,0 +1,179 @@
+From b7054cb3fb0665082dfd909f829baacd8cc8cf94 Mon Sep 17 00:00:00 2001
+From: Tommaso De Rossi <beats.by.morse@gmail.com>
+Date: Sat, 19 Dec 2026 17:46:16 +0100
+Subject: [PATCH] macos: krun_set_ram_fd_at shares one part of guest RAM, the
+ rest is given back
+
+krun_set_ram_fd_at(ctx, fd, guest_addr) backs [guest_addr, guest_addr + N)
+with the caller object (N its size); the rest of RAM is private VMM memory,
+which free page reporting gives back to the host. Blocks of the shared
+object are never mapped in blocks or replaced by free page reclaim.
+---
+ include/libkrun.h           | 16 +++++++++++++++
+ src/libkrun/src/lib.rs      | 18 +++++++++++++++++
+ src/vmm/src/builder.rs      | 39 +++++++++++++++++++++++++++++++------
+ src/vmm/src/macos/vstate.rs | 11 +++++++++++
+ src/vmm/src/resources.rs    |  3 +++
+ 5 files changed, 81 insertions(+), 6 deletions(-)
+
+diff --git a/include/libkrun.h b/include/libkrun.h
+index e5e8865e..c3fd5237 100644
+--- a/include/libkrun.h
++++ b/include/libkrun.h
+@@ -1073,6 +1073,22 @@ int32_t krun_set_reset_exit_code(uint32_t ctx_id, uint8_t code);
+  */
+ int32_t krun_set_ram_fd(uint32_t ctx_id, int fd);
+ 
++/**
++ * Like krun_set_ram_fd(), for one part of RAM only: the object, N bytes, backs the guest-physical
++ * range [guest_addr, guest_addr + N), mapped shared from offset 0. The range must lie in RAM and
++ * guest_addr and N be multiples of 2 MiB. The rest of RAM is the VMM's own memory, which free
++ * page reporting can give back to the host (a page of a shared object stays with the object).
++ *
++ * Arguments:
++ *  "ctx_id"     - the configuration context ID.
++ *  "fd"         - the shared memory object's descriptor.
++ *  "guest_addr" - where in RAM the object goes.
++ *
++ * Returns:
++ *  Zero on success or a negative error number on failure.
++ */
++int32_t krun_set_ram_fd_at(uint32_t ctx_id, int fd, uint64_t guest_addr);
++
+ /**
+  * Check the system if Nested Virtualization is supported
+  *
+diff --git a/src/libkrun/src/lib.rs b/src/libkrun/src/lib.rs
+index 5338de9a..1e4e5d24 100644
+--- a/src/libkrun/src/lib.rs
++++ b/src/libkrun/src/lib.rs
+@@ -1970,6 +1970,24 @@ pub unsafe extern "C" fn krun_set_ram_fd(ctx_id: u32, fd: i32) -> i32 {
+         Entry::Occupied(mut ctx_cfg) => {
+             let cfg = ctx_cfg.get_mut();
+             cfg.vmr.ram_fd = Some(fd);
++            cfg.vmr.ram_fd_addr = None;
++            KRUN_SUCCESS
++        }
++        Entry::Vacant(_) => -libc::ENOENT,
++    }
++}
++
++#[allow(clippy::missing_safety_doc)]
++#[no_mangle]
++pub unsafe extern "C" fn krun_set_ram_fd_at(ctx_id: u32, fd: i32, guest_addr: u64) -> i32 {
++    if fd < 0 || guest_addr % (2 << 20) != 0 {
++        return -libc::EINVAL;
++    }
++    match CTX_MAP.lock().unwrap().entry(ctx_id) {
++        Entry::Occupied(mut ctx_cfg) => {
++            let cfg = ctx_cfg.get_mut();
++            cfg.vmr.ram_fd = Some(fd);
++            cfg.vmr.ram_fd_addr = Some(guest_addr);
+             KRUN_SUCCESS
+         }
+         Entry::Vacant(_) => -libc::ENOENT,
+diff --git a/src/vmm/src/builder.rs b/src/vmm/src/builder.rs
+index c3894994..6c3aaa33 100644
+--- a/src/vmm/src/builder.rs
++++ b/src/vmm/src/builder.rs
+@@ -1591,14 +1591,41 @@ pub fn create_guest_memory(
+         }
+         None => None,
+     };
+-    let guest_mem = GuestMemoryMmap::from_ranges_with_files(arch_mem_regions.iter().map(|&(addr, len)| {
++    // With krun_set_ram_fd_at the object backs one part of RAM only: the rest is private memory
++    // of the VMM, which free page reporting can give back to the host.
++    let shared_len = match (&ram_file, vm_resources.ram_fd_addr) {
++        (Some(file), Some(_)) => file
++            .metadata()
++            .map_err(|e| StartMicrovmError::GuestMemoryMmap(format!("ram fd: {e}")))?
++            .len(),
++        _ => 0,
++    };
++    let mut ranges = Vec::new();
++    for &(addr, len) in arch_mem_regions.iter() {
+         let file = ram_file
+             .as_ref()
+-            .filter(|_| addr.raw_value() == arch_mem_info.ram_start_addr)
+-            .map(|f| vm_memory::FileOffset::from_arc(f.clone(), 0));
+-        (addr, len, file)
+-    }))
+-    .map_err(|e| StartMicrovmError::GuestMemoryMmap(format!("{e:?}")))?;
++            .filter(|_| addr.raw_value() == arch_mem_info.ram_start_addr);
++        let shared = |file: &Arc<File>| Some(vm_memory::FileOffset::from_arc(file.clone(), 0));
++        match (file, vm_resources.ram_fd_addr) {
++            (Some(file), Some(at)) => {
++                let (start, end) = (addr.raw_value(), addr.raw_value() + len as u64);
++                if at < start || at + shared_len > end || shared_len % (2 << 20) != 0 {
++                    return Err(StartMicrovmError::GuestMemoryMmap(format!(
++                        "ram fd: {shared_len} bytes at {at:#x} are not 2 MiB blocks within RAM {start:#x}..{end:#x}"
++                    )));
++                }
++                for (from, to, file) in [(start, at, None), (at, at + shared_len, shared(file)), (at + shared_len, end, None)] {
++                    if to > from {
++                        ranges.push((GuestAddress(from), (to - from) as usize, file));
++                    }
++                }
++            }
++            (Some(file), None) => ranges.push((addr, len, shared(file))),
++            (None, _) => ranges.push((addr, len, None)),
++        }
++    }
++    let guest_mem = GuestMemoryMmap::from_ranges_with_files(ranges)
++        .map_err(|e| StartMicrovmError::GuestMemoryMmap(format!("{e:?}")))?;
+ 
+     // Before anything is written to RAM, which this throws away.
+     #[cfg(target_os = "macos")]
+diff --git a/src/vmm/src/macos/vstate.rs b/src/vmm/src/macos/vstate.rs
+index f32080b1..bcac7ae3 100644
+--- a/src/vmm/src/macos/vstate.rs
++++ b/src/vmm/src/macos/vstate.rs
+@@ -137,6 +137,10 @@ unsafe fn map_fresh_blocks(host_addr: *mut u8, guest_addr: u64, len: u64) -> io:
+ /// the hypervisor maps it.
+ pub fn map_guest_ram_in_blocks(guest_mem: &GuestMemoryMmap, ram: Range<u64>) -> io::Result<()> {
+     for region in guest_mem.iter() {
++        // A caller's shared object (krun_set_ram_fd) must stay mapped: others map it too.
++        if region.file_offset().is_some() {
++            continue;
++        }
+         let start = region.start_addr().raw_value().max(ram.start);
+         let end = (region.start_addr().raw_value() + region.len()).min(ram.end);
+         if start >= end {
+@@ -254,6 +258,13 @@ impl Vm {
+             );
+             return Ok(false);
+         };
++        // Replacing a shared object's pages would cut the guest off from the object.
++        if guest_mem
++            .find_region(GuestAddress(guest_addr))
++            .is_some_and(|region| region.file_offset().is_some())
++        {
++            return Ok(false);
++        }
+         let host_addr = slice.ptr_guard_mut().as_ptr();
+         if let Err(e) = self.hvf_vm.unmap_memory(guest_addr, len) {
+             error!("Error removing memory map: {e:?}");
+diff --git a/src/vmm/src/resources.rs b/src/vmm/src/resources.rs
+index 9c2ee381..c3657265 100644
+--- a/src/vmm/src/resources.rs
++++ b/src/vmm/src/resources.rs
+@@ -187,6 +187,8 @@ pub struct VmResources {
+     /// A shared memory object of the caller's that backs the guest's RAM, mapped shared from
+     /// offset 0 at the RAM's first address, so that other processes can map it too.
+     pub ram_fd: Option<RawFd>,
++    /// Where in RAM the object of `ram_fd` goes (krun_set_ram_fd_at); all of RAM without it.
++    pub ram_fd_addr: Option<u64>,
+     /// Whether to enable split irqchip
+     pub split_irqchip: bool,
+     /// Do not create an implicit console device in the guest
+@@ -452,6 +454,7 @@ mod tests {
+             nested_enabled: false,
+             reset_exit_code: None,
+             ram_fd: None,
++            ram_fd_addr: None,
+             split_irqchip: false,
+             disable_implicit_console: false,
+             serial_consoles: Vec::new(),
+-- 
+2.49.0
+

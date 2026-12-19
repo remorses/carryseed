@@ -278,7 +278,7 @@ final class GuestVM: NSObject {
     // In GiB steps (start()); the GPU's 2 GiB come on top.
     static let memoryRange: ClosedRange<Int> = {
         let total = Int(ProcessInfo.processInfo.physicalMemory / mib)
-        return 4096...max(4096, (total - 4096) / 1024 * 1024)
+        return 2048...max(2048, (total - 4096) / 1024 * 1024)
     }()
     static var defaultCPU: Int { min(max(2, ProcessInfo.processInfo.activeProcessorCount - 2), 8) }
     static var defaultMemory: Int { min(8192, max(4096, Int(ProcessInfo.processInfo.physicalMemory / mib / 2))) }
