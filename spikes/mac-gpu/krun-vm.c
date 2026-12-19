@@ -124,8 +124,10 @@ int main(int argc, char** argv) {
              *data = argv[5], *dir = argv[6];
   const int cpus = atoi(argv[7]);
   const uint64_t ram_mib = strtoull(argv[8], NULL, 10);
-  if (cpus < 1 || cpus > 64 || ram_mib < 4096 || ram_mib % 1024) {  // 2 GiB of it the GPU's
-    fprintf(stderr, "krun-vm: CPUS 1-64, RAM-MIB whole GiB from 4096\n");
+  // 2 GiB of it the GPU's. At most 34 GiB: the kernel's memory map and page tables (about 18 MiB
+  // a GiB of RAM) must fit in the top GiB, or the huge pages land below the shared object.
+  if (cpus < 1 || cpus > 64 || ram_mib < 4096 || ram_mib > 34816 || ram_mib % 1024) {
+    fprintf(stderr, "krun-vm: CPUS 1-64, RAM-MIB whole GiB from 4096 to 34816\n");
     return 2;
   }
   sockets_dir = dir;

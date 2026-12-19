@@ -909,7 +909,10 @@ void shed_under_pressure() {
     fclose(f);
   }
   total_kb -= hugetlb_kb;
+#ifndef __ANDROID__
+  // Not on Android: its zram and lmkd are the system's, and lmkd sheds whole apps first.
   avail_kb += std::min(swap_free_kb, anon_kb) / 2;
+#endif
   if (total_kb <= 0) return;
   long pct = avail_kb * 100 / total_kb;
   if (pct < 0) pct = 0;

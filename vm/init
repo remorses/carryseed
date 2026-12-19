@@ -105,12 +105,15 @@ chmod 700 /root
 if [ -e /sys/block/zram0 ]; then
     usable_kb=$(awk '/^MemTotal:/ { t = $2 } /^Hugetlb:/ { h = $2 } END { print t - h }' /proc/meminfo)
     echo "$((usable_kb * 2))K" > /sys/block/zram0/disksize
-    mkswap /dev/zram0 >/dev/null
-    swapon /dev/zram0
-    # Pages one at a time (no read-ahead from RAM), and anonymous memory as readily as cache.
-    echo 0 > /proc/sys/vm/page-cluster
-    echo 100 > /proc/sys/vm/swappiness
-    log "Compressed swap: $((usable_kb * 2 / 1024)) MiB"
+    # An optimization: iOS still starts without it.
+    if mkswap /dev/zram0 >/dev/null && swapon /dev/zram0; then
+        # Pages one at a time (no read-ahead from RAM), and anonymous memory as readily as cache.
+        echo 0 > /proc/sys/vm/page-cluster
+        echo 100 > /proc/sys/vm/swappiness
+        log "Compressed swap: $((usable_kb * 2 / 1024)) MiB"
+    else
+        log "No compressed swap"
+    fi
 fi
 mkdir -p /dev/shm /dev/pts
 mount -t tmpfs tmpfs /dev/shm
