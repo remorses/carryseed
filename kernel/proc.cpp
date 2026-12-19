@@ -895,7 +895,7 @@ void shed_under_pressure() {
 
   // The GPU's huge pages (Hugetlb) are in MemTotal but never available to iOS. With swap
   // (vm/init's zram), memory still in RAM can be compressed: half of it counts as available,
-  // as far as the swap has room (zram stores a page in about a third of one).
+  // as far as the swap has room (zram stores a page in a quarter of one or less).
   long total_kb = 0, avail_kb = 0, hugetlb_kb = 0, swap_free_kb = 0, anon_kb = 0;
   if (FILE* f = fopen("/proc/meminfo", "r")) {
     char line[128];
