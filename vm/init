@@ -54,6 +54,8 @@ shutdown() {
     sync
     # Killed processes can still hold /data for a moment while they exit; retry before giving up
     # to a read-only remount, so the filesystem is clean when power goes.
+    # The Mac's shared cache is mounted inside /data.
+    umount "${cache:-/nonexistent}" /run/sharedcache 2>/dev/null
     for _ in 1 2 3 4 5 6 7 8 9 10; do
         mountpoint -q /data || break
         umount /data 2>/dev/null && break
@@ -169,10 +171,15 @@ mount -t ext4 /dev/vdb /data
 cache=/data/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld
 if grep -qw 'carryseed\.sharedcache=1' /proc/cmdline && [ -d "$cache" ]; then
     mkdir -p /run/sharedcache
-    if mount -t virtiofs -o ro,dax=always sharedcache /run/sharedcache && mount --bind /run/sharedcache "$cache"; then
+    # Only the same cache as the disk's (its header holds the UUID): another model's or build's,
+    # or an empty folder, would hide the right one.
+    main=dyld_shared_cache_arm64e
+    if mount -t virtiofs -o ro,dax=always sharedcache /run/sharedcache &&
+        cmp -s -n 4096 "/run/sharedcache/$main" "$cache/$main" && mount --bind /run/sharedcache "$cache"; then
         log "Shared cache from the Mac"
     else
-        log "Shared cache from the Mac could not be mounted; using the data disk's"
+        umount /run/sharedcache 2>/dev/null
+        log "Shared cache from the Mac is missing or another one; using the data disk's"
     fi
 fi
 # iOS reads its shared cache and frameworks by page faults all over large files. 1 MiB of

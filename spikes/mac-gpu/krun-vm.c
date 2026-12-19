@@ -285,7 +285,10 @@ int main(int argc, char** argv) {
   // pages, which every device shares and macOS can drop, instead of copies in each guest's RAM.
   // vm/init mounts it over the data disk's com.apple.dyld (carryseed.sharedcache=1).
   const char* shared_cache = getenv("CARRYSEED_SHARED_CACHE");
-  if (shared_cache && !*shared_cache) shared_cache = NULL;
+  if (shared_cache && (!*shared_cache || access(shared_cache, R_OK | X_OK) != 0)) {
+    fprintf(stderr, "krun-vm: CARRYSEED_SHARED_CACHE %s: not a folder it can read; starting without\n", shared_cache);
+    shared_cache = NULL;
+  }
   const char* shell_env = getenv("CARRYSEED_DEBUG_SHELL");
   const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
