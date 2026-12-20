@@ -1,0 +1,37 @@
+From 3c33a6db8ee818ed52da48a518fc49df305ed421 Mon Sep 17 00:00:00 2001
+From: Tommaso De Rossi <beats.by.morse@gmail.com>
+Date: Sun, 20 Dec 2026 14:51:45 +0100
+Subject: [PATCH] hvf: name the syndrome, PC and addresses of an unexpected
+ exception
+
+A vCPU that stops on an exception class it has no handler for (for example
+an instruction abort, 0x20, at an address with no stage-2 mapping) said
+only its class; its address is what tells a DAX window from a bad jump.
+
+Signed-off-by: Tommaso De Rossi <beats.by.morse@gmail.com>
+---
+ src/hvf/src/lib.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/hvf/src/lib.rs b/src/hvf/src/lib.rs
+index 80f1373a..a4daaf72 100644
+--- a/src/hvf/src/lib.rs
++++ b/src/hvf/src/lib.rs
+@@ -833,7 +833,13 @@ impl HvfVcpu<'_> {
+                 self.pending_advance_pc = true;
+                 self.handle_psci_request()
+             }
+-            _ => panic!("unexpected exception: 0x{ec:x}"),
++            _ => {
++                let pc = self.read_reg(hv_reg_t_HV_REG_PC)?;
++                panic!(
++                    "unexpected exception: 0x{ec:x} syndrome=0x{syndrome:x} pc=0x{pc:x} va=0x{:x} pa=0x{:x}",
++                    self.vcpu_exit.exception.virtual_address, self.vcpu_exit.exception.physical_address
++                )
++            }
+         }
+     }
+ }
+-- 
+2.49.0
+

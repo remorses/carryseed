@@ -11,6 +11,7 @@
 // and 27044 (shutdown) are SOCKETS-DIR/PORT.sock, which the Mac side connects to, as to the
 // Virtualization.framework VM's vsock. With CARRYSEED_GVPROXY=PATH, gvproxy (gvisor-tap-vsock,
 // podman's network on macOS) gives the guest a NAT network: virtio-net over SOCKETS-DIR/net.sock. The VM's console goes to CONSOLE (SOCKETS-DIR/console.log).
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -60,6 +61,28 @@ static uint64_t shared_object_at(uint64_t ram_mib) {
   uint64_t top = end & ~(GIB - 1);
   if (end - top < early) top -= GIB;
   return top - (SHARED_MIB << 20);
+}
+
+// The DAX window for a shared cache folder: room for every 2 MiB chunk of its files at once.
+// Linux's virtio-fs reclaims chunks once less than 20% of the window is free, and a reclaimed
+// chunk was seen still mapped in an iOS process: its next fetch stopped a vCPU (libkrun's
+// "unexpected exception: 0x20"), or ran another file's code once the chunk was set up again.
+// A window the whole cache fits in, with 25% free, never reclaims. Each GiB costs the guest
+// 16 MiB of page structures. 0 when the folder cannot be read.
+static uint64_t dax_window_bytes(const char* dir) {
+  DIR* d = opendir(dir);
+  if (!d) return 0;
+  const uint64_t chunk = 2ull << 20;
+  uint64_t chunks = 0;
+  struct dirent* e;
+  while ((e = readdir(d))) {
+    struct stat st;
+    if (fstatat(dirfd(d), e->d_name, &st, 0) == 0 && S_ISREG(st.st_mode))
+      chunks += ((uint64_t)st.st_size + chunk - 1) / chunk;
+  }
+  closedir(d);
+  const uint64_t need = chunks * chunk * 4 / 3;
+  return (need + GIB - 1) / GIB * GIB;
 }
 
 // 27048: the port for forwards (vm/vsock-relay's any:27048; the app's `forward`).
@@ -298,7 +321,8 @@ int main(int argc, char** argv) {
   // pages, which every device shares and macOS can drop, instead of copies in each guest's RAM.
   // vm/init mounts it over the data disk's com.apple.dyld (carryseed.sharedcache=1).
   const char* shared_cache = getenv("CARRYSEED_SHARED_CACHE");
-  if (shared_cache && (!*shared_cache || access(shared_cache, R_OK | X_OK) != 0)) {
+  const uint64_t dax_window = shared_cache && *shared_cache ? dax_window_bytes(shared_cache) : 0;
+  if (shared_cache && (!dax_window || access(shared_cache, R_OK | X_OK) != 0)) {
     fprintf(stderr, "krun-vm: CARRYSEED_SHARED_CACHE %s: not a folder it can read; starting without\n", shared_cache);
     shared_cache = NULL;
   }
@@ -322,9 +346,8 @@ int main(int argc, char** argv) {
   CALL(krun_disable_implicit_init, ctx);
   CALL(krun_add_disk2, ctx, "root", rootfs, 0 /* KRUN_DISK_FORMAT_RAW */, true);
   CALL(krun_add_disk2, ctx, "data", data, 0, false);
-  // The DAX window is guest address space, not RAM: 2 GiB holds the cache's pages iOS uses (about
-  // 600 MiB measured), and costs the guest 32 MiB of page structures.
-  if (shared_cache) CALL(krun_add_virtiofs3, ctx, "sharedcache", shared_cache, 2ull << 30, true);
+  // The DAX window is guest address space, not RAM (dax_window_bytes()).
+  if (shared_cache) CALL(krun_add_virtiofs3, ctx, "sharedcache", shared_cache, dax_window, true);
   if (net) {
     uint8_t mac[6] = {0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee};
     const uint32_t features = 1u << 0 | 1u << 1 | 1u << 7 | 1u << 10 | 1u << 11 | 1u << 14;  // COMPAT_NET_FEATURES
